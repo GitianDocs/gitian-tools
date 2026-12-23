@@ -3,8 +3,8 @@
 
 Until 0.33.0 every completion nudge latched once per (session, epoch), and the Stop reminder also
 went quiet for good after the session's FIRST publish. A 14-hour session with nine merges, a prod
-release and four standing owner rules therefore heard nothing after its first hour
-([[kb-nudge-checkpoints-plan]]). This module replaces the latch with a record and a cover point:
+release and four standing owner rules therefore heard nothing after its first hour.
+This module replaces the latch with a record and a cover point:
 
   - the LEDGER (`sessions.<sid>.ledger`) records what the session did that may owe a KB write:
     `events` (commit, merge, release, pr, ruling) and `edits` (per-minute buckets), each stamped
@@ -33,7 +33,7 @@ helpers (a `.git` walk-up plus `git` subprocesses with a 2 s timeout) and `mutat
 locked read-modify-write the hooks go through. Fail-open like every sibling: the CLI never raises,
 never prints a traceback, always exits 0.
 
-CLI (for the sh hooks):
+CLI (the same functions, from a shell; the hooks import this module):
   python3 ledger.py edit SID [PATH]          count one file edit, attributed to PATH's repo
   python3 ledger.py watch SID PR_URL [WHY]   watch a pull request (default why: branch)
   python3 ledger.py brief SID                record a kb-scribe brief
@@ -311,6 +311,13 @@ def record_edit(session, now, repo=None, where=None, n=1):
     while len(led["edits"]) > MAX_EDIT_BUCKETS:
         oldest = led["edits"].pop(0)
         led["edits"][0]["n"] += oldest["n"]
+
+
+def count_edit(session, now, repo=None, where=None):
+    """One edit made with an edit tool: in the ledger, and in the pre-0.33.0 `edits` counter."""
+    count = session.get("edits")
+    session["edits"] = (count if _is_count(count) else 0) + 1
+    record_edit(session, now, repo=repo, where=where)
 
 
 def watch_key(entry):
@@ -637,9 +644,10 @@ def mark_nudged(session, now):
 
 
 def reset_for_clear(session, now):
-    """/clear empties the conversation, so the carry-over text is the last place this session's
-    unwritten activity can be named; once shown, the ledger starts over. The watch and the known
-    scribe ids survive: a pull request open before /clear is still open after it."""
+    """/clear empties the conversation, so the carry-over text is the last place its unwritten
+    activity can be named; once shown, the ledger starts over. The watch and the known scribe ids
+    survive: a pull request open before /clear is still open after it. By now all of it is the
+    record of the session that follows (session_end.take_over)."""
     led = ledger_of(session)
     led["events"] = []
     led["edits"] = []
@@ -984,13 +992,7 @@ def _cmd_edit(args):
     sid = args[0]
     repo, where = locate(args[1]) if len(args) > 1 and args[1] else (None, None)
     now = utcnow()
-
-    def apply(session):
-        count = session.get("edits")
-        session["edits"] = (count if _is_count(count) else 0) + 1  # the pre-0.33.0 counter
-        record_edit(session, now, repo=repo, where=where)
-
-    mutate_session(sid, apply)
+    mutate_session(sid, lambda session: count_edit(session, now, repo=repo, where=where))
 
 
 def _cmd_watch(args):

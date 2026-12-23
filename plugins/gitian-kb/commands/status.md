@@ -11,8 +11,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/hooks/state.py" status
 
 The output shows:
 
-- **Per-server**: vocab revision, harvest age, topic count, any undescribed topics
-- **Last publish/append times**: when the KB was last written (a `publish_*`, a `patch_*`, or an `append_entry`)
+- **Per server**: when a KB on it was last written (a `publish_*`, a `patch_*`, or an `append_entry`)
+- **Per KB** (under its server, the connection's default first): vocab revision, harvest age, topic count, any undescribed topics
 - **Current session**: epoch, counters (gitian reads, edits, publishes), one-time flags already fired
 - **Ledger** (lines under the session): the activity no KB write covers yet, by repo, with the time it counts from; the pull requests being watched for a merge; how long ago the last covering KB write, scribe brief and checkpoint nudge were
 - **Total sessions**: how many sessions the nudge layer is tracking

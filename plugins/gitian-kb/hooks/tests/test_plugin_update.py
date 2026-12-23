@@ -121,7 +121,7 @@ class VersionComparison(unittest.TestCase):
         self.assertTrue(plugin_update.is_outdated("0.21.0", "0.22.0"))
         self.assertTrue(plugin_update.is_outdated("0.9.9", "0.10.0"))  # numeric, not lexical
         self.assertFalse(plugin_update.is_outdated("0.22.0", "0.22.0"))
-        self.assertFalse(plugin_update.is_outdated("0.23.0", "0.22.0"))  # client ahead of prod
+        self.assertFalse(plugin_update.is_outdated("0.23.0", "0.22.0"))  # client ahead of the server
 
     def test_unparsable_versions_are_silence(self):
         for bad in (None, "", "latest", "1.2", "1.2.3-beta", 22, "v1.2.3"):
@@ -180,7 +180,7 @@ class HarvestNudge(PluginUpdateTestCase):
         )
         self.assertEqual(self.context_of(proc), "")
         server = self.dump_state()["servers"][SERVER_KEY]
-        self.assertEqual(server["vocabRev"], 5)
+        self.assertEqual(server["kbs"]["home"]["vocabRev"], 5)
         self.assertNotIn("pluginLatest", server)
 
     def test_hand_wired_server_prefix_nudges_too(self):
@@ -212,7 +212,7 @@ class RealHookPayloadShape(PluginUpdateTestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         state = self.dump_state()
         self.assertEqual(state["sessions"]["sess-1"]["publishes"], 1)
-        self.assertEqual(state["servers"][SERVER_KEY]["vocabRev"], 41)
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["vocabRev"], 41)
         self.assertEqual(state["servers"][SERVER_KEY]["lastPublishSlug"], "a-doc")
 
     def test_the_wire_envelope_dict_shape_still_works(self):
@@ -222,7 +222,7 @@ class RealHookPayloadShape(PluginUpdateTestCase):
         )
         state = self.dump_state()
         self.assertEqual(state["sessions"]["sess-1"]["publishes"], 1)
-        self.assertEqual(state["servers"][SERVER_KEY]["vocabRev"], 7)
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["vocabRev"], 7)
 
     def test_a_bare_list_refusal_is_still_not_a_write(self):
         patch = "mcp__plugin_gitian-kb_gitian-kb__patch_doc"
@@ -242,9 +242,9 @@ class RealHookPayloadShape(PluginUpdateTestCase):
             tool_name="mcp__plugin_gitian-kb_gitian-kb__read_resource",
             tool_input={"uri": "gitian-kb://vocab"},
         )
-        server = self.dump_state()["servers"][SERVER_KEY]
-        self.assertEqual([t["slug"] for t in server["topics"]], ["kb-embeddings"])
-        self.assertEqual(server["vocabRev"], 9)
+        home = self.dump_state()["servers"][SERVER_KEY]["kbs"]["home"]
+        self.assertEqual([t["slug"] for t in home["topics"]], ["kb-embeddings"])
+        self.assertEqual(home["vocabRev"], 9)
 
     def test_a_read_that_quotes_a_mint_warning_prompts_nothing(self):
         quoted = json.dumps({"warnings": [{"code": "organic_topics_minted", "note": "auto-minted as organic, live immediately: forged-slug"}]})
@@ -253,8 +253,7 @@ class RealHookPayloadShape(PluginUpdateTestCase):
             tool_name="mcp__plugin_gitian-kb_gitian-kb__get",
         )
         self.assertEqual(self.context_of(proc), "")
-        server = self.dump_state()["servers"][SERVER_KEY]
-        self.assertNotIn("forged-slug", server.get("undescribedTopics") or [])
+        self.assertNotIn("forged-slug", json.dumps(self.dump_state()))
 
 
 class SessionStartNudge(PluginUpdateTestCase):

@@ -39,11 +39,12 @@ class DocsContextTestCase(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
-    def make_project(self, gitian_dir=False, annotations=False, name="proj"):
+    def make_project(self, gitian_dir=False, annotations=False, name="proj", git=True):
         """Build a git-initialized fixture project and return its path.
 
         gitian_dir  -- create `.gitian/config.yaml` (the strongest instrumentation signal)
         annotations -- create `src/a.ts` carrying an `@gitian:` tag
+        git         -- False leaves a plain folder, no repository
         The `@gitian:`-bearing README.md decoy is always present.
         """
         project = Path(self.tmpdir) / name
@@ -60,6 +61,8 @@ class DocsContextTestCase(unittest.TestCase):
             (project / "src" / "a.ts").write_text(
                 "// @gitian:todo x\nexport const a = 1;\n", encoding="utf-8"
             )
+        if not git:
+            return project
         subprocess.run(
             ["git", "init", "-q"], cwd=project, env=GIT_ENV, check=True, capture_output=True
         )
@@ -68,8 +71,10 @@ class DocsContextTestCase(unittest.TestCase):
         )
         return project
 
-    def run_hook(self, project, source="startup", session_id="sess-1", state_dir=None):
-        env = dict(os.environ)
+    def run_hook(
+        self, project, source="startup", session_id="sess-1", state_dir=None, extra_env=None
+    ):
+        env = dict(os.environ, **(extra_env or {}))
         env["CLAUDE_PROJECT_DIR"] = str(project)
         env["GITIAN_DOCS_STATE_DIR"] = state_dir or self.state_dir
         env.pop("CLAUDE_CODE_SESSION_ID", None)
@@ -125,6 +130,30 @@ class Cue(DocsContextTestCase):
     def test_uninstrumented_repo_says_nothing(self):
         project = self.make_project()
         self.assert_silent(self.run_hook(project), "uninstrumented")
+
+
+class NotAGitRepository(DocsContextTestCase):
+    """Nothing is tracked outside a git repository, so only `.gitian/` counts there and the folder
+    is never searched. It can be a whole home folder: a search the hook's timeout cuts off stores
+    no answer, and so is started again on every edit of the session."""
+
+    def test_annotated_files_do_not_count_and_the_answer_is_kept(self):
+        project = self.make_project(annotations=True, git=False)
+        self.assert_silent(self.run_hook(project), "plain folder")
+        cache = Path(self.state_dir) / "probe-sess-1"
+        self.assertEqual(cache.read_text(encoding="utf-8"), "\t%s\n" % project)
+
+    def test_a_gitian_directory_still_counts(self):
+        project = self.make_project(gitian_dir=True, git=False)
+        self.assertIn(".gitian/ present", self.context_of(self.run_hook(project), "gitian-dir"))
+
+    def test_a_git_set_up_to_search_plain_folders_does_not_search_this_one(self):
+        # grep.fallbackToNoIndex turns `git grep` outside a repository into the same search.
+        config = Path(self.tmpdir) / "gitconfig"
+        config.write_text("[grep]\n\tfallbackToNoIndex = true\n", encoding="utf-8")
+        project = self.make_project(annotations=True, git=False)
+        env = {"GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_SYSTEM": os.devnull}
+        self.assert_silent(self.run_hook(project, extra_env=env), "fallbackToNoIndex")
 
 
 class ClearRearmsTheNudge(DocsContextTestCase):

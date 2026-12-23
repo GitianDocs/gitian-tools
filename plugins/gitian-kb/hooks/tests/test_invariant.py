@@ -43,7 +43,7 @@ Three scenarios (this file IS the release gate):
 
   C. FailOpenSweep
      Every hook script under plugins/gitian-kb/hooks/*.sh -- swept by glob, not a hardcoded list,
-     so a hook added by a later task is automatically covered -- must exit 0 with empty-or-valid
+     so a hook added later is automatically covered -- must exit 0 with empty-or-valid
      JSON stdout under: empty stdin, garbage stdin, valid stdin against a corrupt state file, valid
      stdin against an unwritable state directory, and valid stdin against a live session whose
      watched pull request cannot be polled because `gh` fails. A nudge hook must never crash a
@@ -69,6 +69,7 @@ HOOKS_DIR = Path(__file__).resolve().parent.parent
 STATE_PY = HOOKS_DIR / "state.py"
 
 SESSION_CONTEXT_SH = HOOKS_DIR / "session-context.sh"
+SESSION_END_SH = HOOKS_DIR / "session-end.sh"
 HARVEST_SH = HOOKS_DIR / "harvest.sh"
 ORIENTATION_SH = HOOKS_DIR / "orientation-check.sh"
 PUBLISH_LINT_SH = HOOKS_DIR / "publish-lint.sh"
@@ -79,7 +80,7 @@ PROMPT_CHECKPOINT_SH = HOOKS_DIR / "prompt-checkpoint.sh"
 PUBLISH_REMINDER_SH = HOOKS_DIR / "publish-reminder.sh"
 
 # Every hook script that ships in this directory -- Scenario C sweeps this list (not a hardcoded
-# one) so a hook added by a later task is automatically covered by the fail-open gate.
+# one) so a hook added later is automatically covered by the fail-open gate.
 ALL_HOOK_SCRIPTS = sorted(HOOKS_DIR.glob("*.sh"))
 # Sourced by the hooks, never registered with Claude Code: swept like the rest (it must not
 # misbehave when run), but it has no stdin contract to give an envelope for.
@@ -91,6 +92,9 @@ REMOTE = "git@github.com:acme/widgets.git"
 SERVER_KEY = "https://gitian.dev/api/mcp/kb"  # default GITIAN_KB_URL, per the state contract
 KB = "mcp__plugin_gitian-kb_gitian-kb__"  # the plugin-scoped spelling of the KB server's tools
 TRANSCRIPT = "/tmp/gks-invariant-transcript.jsonl"  # never opened, only recorded
+# Never made, only named. Not a folder under $TMPDIR: that is scratch only while it does not hold
+# $HOME (hooks/ephemeral.py), and in here $HOME is a tempdir.
+SCRATCHPAD = "/tmp/gks-invariant-scratchpad"
 SCRIBE_ID = "a1b2c3d4e5f6a7b8"
 LIBRARIAN_ID = "b2c3d4e5f6a7b8c9"
 # What a brief to the scribe says when the test does not care. It names no pull request.
@@ -136,6 +140,10 @@ def envelope(event, session_id, cwd, **fields):
 
 def session_start_envelope(source="startup", session_id=SID, cwd="/repo", **fields):
     return envelope("SessionStart", session_id, cwd, source=source, **fields)
+
+
+def session_end_envelope(session_id=SID, reason="clear", cwd="/repo"):
+    return envelope("SessionEnd", session_id, cwd, reason=reason)
 
 
 def mcp_text(obj):
@@ -261,7 +269,11 @@ def hook_envelopes(sid, work):
     of the sweep is to stress the read-modify-write path under a corrupt/unwritable state substrate
     and a failing `gh`, not just to exercise the early "not my call" guard."""
     return {
-        "session-context.sh": [session_start_envelope("resume", sid, work)],
+        "session-context.sh": [
+            session_start_envelope("resume", sid, work),
+            session_start_envelope("clear", sid, work),
+        ],
+        "session-end.sh": [session_end_envelope(sid, "clear", work)],
         "harvest.sh": [
             harvest_envelope(
                 KB + "get", {"slug": "x"}, mcp_text({"slug": "x", "rev": 1}), sid, cwd=work
@@ -364,13 +376,15 @@ class InvariantTestCase(unittest.TestCase):
         self.env.update(
             {
                 "GITIAN_KB_STATE_FILE": self.state_file,
-                # Defensive, per the task spec: even though every hook resolves its state path via
+                # Defensive: even though every hook resolves its state path via
                 # GITIAN_KB_STATE_FILE (always set above), point HOME at the tempdir too so nothing
                 # in this suite could ever fall back to a developer's real ~/.claude/gitian-kb.
                 "HOME": self.tmpdir,
                 # SessionStart reads the checkout it runs in; without this it would read (and ask
                 # `gh` about) whatever repository the test happens to be started from.
                 "CLAUDE_PROJECT_DIR": self.work,
+                # The process every hook here is started by, before and after a /clear.
+                "CLAUDE_PID": "4242",
                 # This host signs commits by default and the signer hangs: no global config at all.
                 "GIT_CONFIG_GLOBAL": "/dev/null",
                 "GIT_CONFIG_NOSYSTEM": "1",
@@ -440,9 +454,8 @@ class InvariantTestCase(unittest.TestCase):
         )
 
     def seed_vocab(self, topics):
-        proc = self.run_state(
-            "merge", input_text=json.dumps({"servers": {SERVER_KEY: {"topics": topics}}})
-        )
+        cached = {"servers": {SERVER_KEY: {"kbs": {"home": {"topics": topics}}}}}
+        proc = self.run_state("merge", input_text=json.dumps(cached))
         self.assertEqual(proc.returncode, 0)
 
     # --- what a session does, as the hooks see it ---------------------------------------------
@@ -451,6 +464,9 @@ class InvariantTestCase(unittest.TestCase):
         return self.run_hook(
             SESSION_CONTEXT_SH, session_start_envelope(source, sid, self.work, **who)
         )
+
+    def session_end(self, sid, reason="clear"):
+        return self.run_hook(SESSION_END_SH, session_end_envelope(sid, reason, self.work))
 
     def prompt(self, sid, text, **who):
         return self.run_hook(PROMPT_CHECKPOINT_SH, prompt_envelope(text, sid, self.work, **who))
@@ -467,8 +483,8 @@ class InvariantTestCase(unittest.TestCase):
         )
 
     def scratch_write(self, sid, name):
-        """The Write tool, about to create a temp file: the tempdir stands in for the scratchpad."""
-        path = os.path.join(self.tmpdir, "scratchpad", name)
+        """The Write tool, about to create a temp file."""
+        path = os.path.join(SCRATCHPAD, name)
         return self.run_hook(ORIENTATION_SH, orientation_envelope(path, sid, self.work))
 
     def read(self, sid, agent_id=None):
@@ -1017,7 +1033,7 @@ class CompliantSessionEmitsZeroNudges(InvariantTestCase):
         self.assert_silent(self.read(sid))
         for name in ("plan.md", "probe.py", "out.json"):
             self.assert_silent(self.scratch_write(sid, name))
-        self.assert_silent(self.bash(sid, "echo x > %s" % os.path.join(self.tmpdir, "run.log")))
+        self.assert_silent(self.bash(sid, "echo x > %s/run.log" % SCRATCHPAD))
         self.assert_silent(self.stop(sid))
         self.assert_silent(self.prompt(sid, "carry on"))
         self.pass_time(180)
@@ -1302,6 +1318,18 @@ class EveryNudgeFiresOnlyOnNewActivityAtItsCheckpoint(InvariantTestCase):
         self.assertNotIn("no KB write covers", again)
         self.assertNotIn(TRANSCRIPT, again)
 
+    def test_a_merge_that_lands_after_a_clear_is_still_noticed(self):
+        """/clear starts a session with a NEW id, and the pull request the first one armed is still
+        out there: the poll that finds it merged runs in the session that follows."""
+        self.open_pull_request("sess-before")
+        self.assert_silent(self.session_end("sess-before"))
+        self.assertNotIn("#651", self.context_of(self.session_start("sess-after", "clear")))
+
+        self.set_pull_request(651, "MERGED", stamp_ago(1))
+        reason = self.assert_block(self.stop("sess-after"))
+        self.assertIn("#651", reason)
+        self.assertEqual(self.session("sess-after")["watch"], [])
+
     def test_no_pre_tool_nudge_ever_decides_a_permission(self):
         """The two PreToolUse NUDGES -- the orientation check and the publish lint -- only add
         context, on every path that makes them speak. (The routing guard is not a nudge: it is a
@@ -1328,13 +1356,13 @@ class FailOpenSweep(InvariantTestCase):
     stdin, valid stdin against a corrupt state file, valid stdin against an unwritable state
     directory, and valid stdin against a live session whose pull request poll fails must all exit 0
     with empty-or-valid-JSON stdout. Sweeps `hooks/*.sh` itself rather than a hardcoded list, so a
-    hook added by a later task is automatically covered -- and a failing `gh` is first on PATH for
+    hook added later is automatically covered -- and a failing `gh` is first on PATH for
     the whole sweep, so no hook can ever reach a real one."""
 
     def valid_envelopes_for(self, script_name, sid):
-        # Defensive fallback for a hook this test doesn't know the shape of yet (added by a later
-        # task) -- still a plausible generic envelope, so the sweep at least exercises "does this
-        # new hook crash", even without knowing its exact guard conditions.
+        # Defensive fallback for a hook this test doesn't know the shape of yet -- still a plausible
+        # generic envelope, so the sweep at least exercises "does this new hook crash", even without
+        # knowing its exact guard conditions.
         generic = [{"session_id": sid, "transcript_path": TRANSCRIPT, "cwd": self.work}]
         return hook_envelopes(sid, self.work).get(script_name, generic)
 
@@ -1342,6 +1370,7 @@ class FailOpenSweep(InvariantTestCase):
         names = {script.name for script in ALL_HOOK_SCRIPTS}
         shipped = {
             "session-context.sh",
+            "session-end.sh",
             "prompt-checkpoint.sh",
             "orientation-check.sh",
             "publish-lint.sh",

@@ -78,7 +78,7 @@ class PublishLintTestCase(unittest.TestCase):
         )
 
     def seed_vocab(self, topics):
-        doc = {"servers": {SERVER_KEY: {"topics": topics}}}
+        doc = {"servers": {SERVER_KEY: {"kbs": {"home": {"topics": topics}}}}}
         proc = self.run_state("merge", input_text=json.dumps(doc))
         self.assertEqual(proc.returncode, 0)
 
@@ -186,7 +186,7 @@ class ServerDuplicatesRetired(PublishLintTestCase):
     def test_project_name_topic_is_left_to_the_server(self):
         for tool_input in (
             {"project": "gitian", "topics": ["gitian"]},
-            {"repo": "GitianDocs/gitian-kb", "topics": ["gitian-kb"]},
+            {"repo": "acme/gitian-kb", "topics": ["gitian-kb"]},
         ):
             with self.subTest(tool_input=tool_input):
                 proc = self.run_lint(
@@ -217,7 +217,8 @@ class NearMissRule(PublishLintTestCase):
         )
         self.assert_silent(self.run_lint(payload))
 
-        doc = {"servers": {"https://kb.acme.test/api/mcp/kb": {"topics": NEAR_MISS_VOCAB}}}
+        acme = {"kbs": {"home": {"topics": NEAR_MISS_VOCAB}}}
+        doc = {"servers": {"https://kb.acme.test/api/mcp/kb": acme}}
         self.assertEqual(self.run_state("merge", input_text=json.dumps(doc)).returncode, 0)
         context = self.assert_advised(self.run_lint(payload))
         self.assertIn('"kb-disciplne" -- did you mean "kb-discipline"?', context)

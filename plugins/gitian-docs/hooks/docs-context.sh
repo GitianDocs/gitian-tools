@@ -25,9 +25,10 @@ start_source="$(printf '%s' "$hook_input" | grep -o '"source" *: *"[^"]*"' | hea
   sed 's/.*"source" *: *"\([^"]*\)".*/\1/')"
 sid="$(gd_session_id "$hook_input")"
 
-# /clear starts a fresh conversation on the same session id, so re-arm the PostToolUse nudge:
-# the model that was told once has been replaced by one that hasn't. The cached probe verdict
-# goes too, so a repo instrumented mid-session is picked up at the next natural boundary.
+# /clear starts a fresh conversation. Claude Code gives it a new session id, which has no marker
+# yet; should one ever keep its id, this re-arms the PostToolUse nudge: the model that was told
+# once has been replaced by one that hasn't. The cached probe verdict goes too, so a repo
+# instrumented mid-session is picked up at the next natural boundary.
 if [ "$start_source" = "clear" ] && [ -n "$sid" ]; then
   rm -f "$(gd_state_dir)/gitian-docs-nudge-$sid" "$(gd_state_dir)/probe-$sid" 2>/dev/null || true
 fi

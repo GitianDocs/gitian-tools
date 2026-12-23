@@ -4,7 +4,7 @@
 branches, logins, labels, states, sizes, commit headlines, file paths, review states), kept for the
 repositories where the gitian GitHub App is installed with pull-request sync on. The mirror never
 holds a pull request's body, comments, review text or patch; the one text you can ask for is the
-description, read live (below). The contract is `docs/code-mcp-transport.md`.
+description, read live (below).
 
 ## `code_prs`: which pull requests
 

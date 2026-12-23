@@ -127,6 +127,13 @@ class InstrumentationGate(NudgeTestCase):
         project = self.make_project(annotations=True)
         self.assert_fires(self.run_hook(project, self.edit("src/a.ts")), "annotations")
 
+    def test_annotated_files_outside_a_git_repository_do_not_count(self):
+        # Nothing is tracked there, and searching the folder would make every edit wait for it.
+        folder = Path(self.tmpdir) / "plain"
+        folder.mkdir()
+        (folder / "a.ts").write_text("// @gitian:todo x\n", encoding="utf-8")
+        self.assert_silent(self.run_hook(folder, self.edit("a.ts")), "plain folder")
+
     def test_markdown_decoy_alone_does_not_count_as_instrumented(self):
         # README.md mentions `@gitian:` in prose; nothing else does. Markdown is excluded from
         # the probe precisely so documenting the syntax can't fake instrumentation.
@@ -156,6 +163,76 @@ class OncePerSession(NudgeTestCase):
         eight_days_ago = time.time() - 8 * 86400
         os.utime(marker, (eight_days_ago, eight_days_ago))
         self.assert_fires(self.run_hook(project, self.edit("src/a.ts")), "after-prune")
+
+
+class Pruning(NudgeTestCase):
+    """GITIAN_DOCS_STATE_DIR can name a folder other programs keep their files in, so a hook run
+    deletes the files the hooks wrote and nothing else, whatever its age, name or place."""
+
+    MINE = {
+        "gitian-docs-nudge-sess-old": "",
+        "probe-sess-no": "\t/somewhere\n",
+        "probe-sess-dir": "gitian-dir\t/somewhere\n",
+        "probe-sess-tags": "annotations\t/some where\n",
+    }
+    OTHERS = {
+        "notes.txt": "notes",
+        "other-app/data/save.db": "save",
+        # The hooks' own names, but below the state folder, where they never write.
+        "other-app/gitian-docs-nudge-sess-old": "",
+        "other-app/probe-sess-old": "\t/somewhere\n",
+        # `probe-` is a name anybody might pick.
+        "probe-report.txt": "all probes passed\n",
+        "probe-main.go": "\tpackage main\n\tfunc main() {}\n",
+        "probe-lock": "",
+    }
+
+    def write(self, files, days_old):
+        then = time.time() - days_old * 86400
+        for name, text in files.items():
+            path = Path(self.state_dir) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            os.utime(path, (then, then))
+        # Folders too, one of them empty and named like a marker.
+        (Path(self.state_dir) / "gitian-docs-nudge-folder").mkdir(exist_ok=True)
+        for folder in [p for p in Path(self.state_dir).iterdir() if p.is_dir()]:
+            os.utime(folder, (then, then))
+
+    def left(self):
+        found = [p.relative_to(self.state_dir) for p in Path(self.state_dir).rglob("*")]
+        return {str(p) for p in found}
+
+    def test_an_edit_deletes_the_hooks_own_old_files_only(self):
+        project = self.make_project(gitian_dir=True)
+        self.write({**self.MINE, **self.OTHERS}, days_old=9)
+        self.assert_fires(self.run_hook(project, self.edit("src/a.ts")), "edit")
+        left = self.left()
+        self.assertEqual(set(self.OTHERS) - left, set(), "deleted a file that is not the hooks'")
+        self.assertIn("gitian-docs-nudge-folder", left, "deleted a folder")
+        self.assertEqual(set(self.MINE) & left, set(), "kept an old file of the hooks' own")
+
+    def test_the_session_start_hook_keeps_to_the_same_rule(self):
+        project = self.make_project(gitian_dir=True)
+        self.write({**self.MINE, **self.OTHERS}, days_old=9)
+        env = dict(
+            os.environ, CLAUDE_PROJECT_DIR=str(project), GITIAN_DOCS_STATE_DIR=self.state_dir
+        )
+        payload = json.dumps({"session_id": "sess-1", "source": "startup"})
+        subprocess.run(
+            ["sh", str(HOOKS_DIR / "docs-context.sh")],
+            input=payload, text=True, env=env, timeout=20, check=True, capture_output=True,
+        )
+        left = self.left()
+        self.assertEqual(set(self.OTHERS) - left, set(), "deleted a file that is not the hooks'")
+        self.assertIn("gitian-docs-nudge-folder", left, "deleted a folder")
+        self.assertEqual(set(self.MINE) & left, set(), "kept an old file of the hooks' own")
+
+    def test_the_hooks_own_files_stay_for_a_week(self):
+        project = self.make_project(gitian_dir=True)
+        self.write(self.MINE, days_old=6)
+        self.assert_fires(self.run_hook(project, self.edit("src/a.ts")), "edit")
+        self.assertEqual(set(self.MINE) - self.left(), set())
 
 
 class ToolEligibility(NudgeTestCase):

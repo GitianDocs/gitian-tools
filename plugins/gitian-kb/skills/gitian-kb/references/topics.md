@@ -29,13 +29,14 @@ correlation signal besides an explicit `related`/wikilink — so linking is not 
   see it in the vocab response rather than perpetuating the old name. Merge/unmerge itself is a
   human call in the review queue, not a tool call — nothing here mints or removes an alias on your
   behalf.
-- **Cold domain: mint, don't default.** When nothing in `gitian-kb://vocab` fits the domain of what
-  you're publishing — a genuinely new area of work the vocabulary hasn't caught up to yet — mint
-  1-3 genuine concept topics with real descriptions via `publish_topic` (not a bare auto-mint left
-  undescribed). Never default to a topic that just names the project or repo (see
-  `project_name_topic` in `authoring.md`) and never default to publishing with empty `topics` (see
-  `no_topics`) — an empty or project-name-only vocab is exactly the situation this rule exists for,
-  not an excuse to skip linking.
+- **Cold domain: mint, don't default.** This is for whoever decides the topics: the primary in its
+  brief, or a session writing inline (a scribe follows **Who chooses topics** below). When nothing
+  in `gitian-kb://vocab` fits the domain of what you're publishing — a genuinely new area of work
+  the vocabulary hasn't caught up to yet — mint at most 2 genuine concept topics with real
+  descriptions via `publish_topic` (not a bare auto-mint left undescribed). Never default to a topic
+  that just names the project or repo (see `project_name_topic` in `authoring.md`) and never default
+  to publishing with empty `topics` (see `no_topics`) — an empty or project-name-only vocab is
+  exactly the situation this rule exists for, not an excuse to skip linking.
 - **A novel slug auto-mints — deliberately, not for free.** Naming a topic slug in
   `topics`/`mentions` that isn't in the vocab yet is never rejected and never inert: it auto-mints
   as an undescribed **stub** and is live in relatedness immediately, no `publish_topic` call
@@ -70,35 +71,37 @@ correlation signal besides an explicit `related`/wikilink — so linking is not 
   retract. Authoring one is a vocabulary decision for the primary — when nothing in the vocabulary
   fits and the brief did not ask for a new category, `null` is the answer, never an invented slug.
 - **Update-over-create bias.** Before minting a brand-new `doc` slug, check whether an existing
-  *active* doc already owns the same primary topics — `list({topic: "<slug>"})` or the `topic`
-  tool's member list — and update that doc instead of publishing a near-duplicate. The server
+  *active* doc already owns the same primary topics — `list({topic: "<slug>"})`, paged to the end —
+  and update that doc instead of publishing a near-duplicate. The server
   backstops this with an advisory `consider_update` warning on a rev-1 doc mint whose primary
   topics heavily overlap an existing doc's, but don't rely on the backstop catching everything;
   check first.
 - **`neighbors`** on a slug returns each hit's `why.topics` (the shared topics driving the score,
   richest first) and `why.explicit` (non-null when an explicit link floors the weight at 1.0) — use
   it to understand *why* something surfaced, not just *that* it did.
-- **`topic`** (hub view), **`publish_topic`**/**`retract_topic`** (mint/update/tombstone) and
-  **`publish_category`** round out the toolset for working with the vocabulary directly — see their tool descriptions for the
+- **`topic`** (hub view: the newest 200 items and the 50 strongest related topics, each with its
+  total; with more items than that, its `note` names the `list` call that pages through them all),
+  **`publish_topic`**/**`retract_topic`** (mint/update/tombstone) and **`publish_category`** round
+  out the toolset for working with the vocabulary directly — see their tool descriptions for the
   exact shapes.
 
 ## Who chooses topics
 
-A brief names topic slugs **to mint** only for a genuinely new concept. Beyond that: link any
-existing vocabulary topic that fits (that is ordinary linking, not a judgment call), mint only the
-slugs the brief named, and when nothing in the vocabulary fits and the brief named nothing, publish
-without topics and **flag it in the report** so the primary can decide. Never invent a slug to fill
-a count.
+The primary, or a session writing inline. A brief names topic slugs **to mint** only for a
+genuinely new concept. Beyond that a scribe links any existing vocabulary topic that fits (that is
+ordinary linking, not a judgment call), mints only the slugs the brief named, and when nothing in
+the vocabulary fits and the brief named nothing, publishes without topics and **flags it in the
+report** so the primary can decide. Never invent a slug to fill a count.
 
 ## Topic extraction contract
 
-*(Mirrors `EXTRACTION_CONTRACT` in `packages/kb/src/extract/logic.ts` verbatim, so the two modes
-below can't drift on wording.)*
+*(The server-side mode below works from the same words, so the two modes can't drift on
+wording.)*
 
 A doc's topic links get populated one of two ways. An owner can opt into server-side Gemini
-extraction — a background pass, gated per-owner, off by default — which enriches
-`kb_topic_links` asynchronously after the doc publishes. Absent that opt-in (the default), it's
-on you: extract topics yourself before calling `publish_doc`.
+extraction — a background pass, gated per-owner, off by default — which enriches the doc's topic
+links after it publishes. Absent that opt-in (the default), it's on you: extract topics yourself
+before calling `publish_doc`.
 
 Read the topic vocabulary first, then prefer linking to an existing topic over minting a new
 one. Assign 1-3 topics as "primary" (what the doc is about) plus any number of "secondary"
@@ -108,6 +111,7 @@ nothing in the existing vocabulary fits. Never re-mint a topic a human has retra
 
 If a `publish_doc` response carries `doc_without_topics`, the doc landed with empty
 `topics`/`mentions` and the owner isn't on server-side extraction — apply the contract above
-(read `gitian-kb://vocab`, link 1-3 existing primaries, mint at most 2 new ones) and re-publish
-the same slug. This is the same linking discipline **Linking rules** above already asks for on
-every publish; the warning only fires when a topic-less doc slips through anyway.
+(read `gitian-kb://vocab`, link 1-3 existing primaries, mint at most 2 new ones) and send the
+result with `patch_doc { topics }`. A scribe whose brief named none reports the warning instead. This is the same linking
+discipline **Linking rules** above already asks for on every publish; the warning only fires when a
+topic-less doc slips through anyway.

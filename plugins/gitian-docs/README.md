@@ -14,7 +14,8 @@ claude plugin install gitian-docs@gitian-tools
 ## Is this repo instrumented?
 
 Both hooks answer the same question before they say anything, and stay completely silent when the
-answer is no. A repo counts as gitian-instrumented when **either**:
+answer is no. The skill and the command show the same answer. A repo counts as gitian-instrumented
+when **either**:
 
 - a `.gitian/` directory exists at the project root, **or**
 - some tracked, non-markdown file contains an `@gitian:` tag.
@@ -23,6 +24,9 @@ Markdown and plain-text files (`.md`, `.mdx`, `.txt`) are excluded from that sca
 README, a spec, or an adoption prompt that merely *documents* the syntax must not make a repo look
 instrumented. `node_modules/` is excluded too. The verdict is computed once per session and cached
 (see below), so the repo-wide scan doesn't run on every edit.
+
+A folder that is not a git repository has no tracked files. Only a `.gitian/` directory counts
+there, and the folder is never searched.
 
 ## What it does
 
@@ -51,20 +55,27 @@ instrumented. `node_modules/` is excluded too. The verdict is computed once per 
   When it fires, it adds a single-line reminder pointing at the `gitian-docs` skill — it never
   blocks or modifies the tool call.
 - **Command** (`/instrument`, `commands/instrument.md`): run a gitian instrumentation pass over
-  the current changes on demand — preloads the changed-files diff and the project's
+  the current changes on demand — preloads the changed files and the project's
   `.gitian/config.yaml` (if any), then applies the skill's duty table to those files.
+
+The skill and the command both start from what `hooks/preload.sh` prints: whether the repo is
+instrumented, the files changed and not committed yet (new ones included), and the files of the
+last commit. What git cannot tell is shown as `not known`. Each names the script in its
+`allowed-tools`, so it runs without asking. If your organization accepts only its own permission
+rules (`allowManagedPermissionRulesOnly`), it has to allow the script too, or Claude Code may refuse
+to load the skill and the command.
 
 ## The code server
 
 `.mcp.json` connects the `gitian-code` MCP server at `https://gitian.dev/api/mcp/code` (set
-`GITIAN_CODE_URL=<your-gitian-host>` to point it at a self-hosted deployment). It is read-only and
+`GITIAN_CODE_URL=<address>` to use another address than `https://gitian.dev`). It is read-only and
 carries no static `Authorization` header on purpose: the first tool call gets a `401`, your client
 opens a browser to approve "read your repositories" (scope `repo:read`), and it stores the OAuth
 token itself — a configured header would suppress that flow. The grant is listed under Settings →
 Connected agents as **Repositories** and is revocable on its own; it is separate from the
 knowledge-base connection (`gitian-kb`), and a credential for one is refused by the other.
 
-Seven tools, with the contract in `docs/code-mcp-transport.md`: `code_repos` (which repos you can
+Its tools, also listed at `https://gitian.dev/docs/reference`: `code_repos` (which repos you can
 open), `code_overview` (orient in one), `code_search` (find a file, doc or `@gitian` annotation —
 never returns content), `code_annotation` (one annotation by id), `code_page` (a file's outline,
 and a bounded excerpt only for a symbol or line range you name), `code_prs` (list pull requests,
@@ -83,11 +94,13 @@ Per-session markers and the cached instrumentation verdict live in `~/.claude/gi
 
 - `gitian-docs-nudge-<session_id>` — the once-per-session marker for the PostToolUse nudge.
 - `probe-<session_id>` — the cached `<verdict><TAB><project dir>` from the instrumentation scan,
-  recomputed whenever the recorded project dir doesn't match the current one.
+  recomputed whenever the recorded project dir doesn't match the current one. A cached "no" is also
+  recomputed when the skill or the command loads, so the first annotation you add counts from then.
 
-Files are keyed on the `session_id` Claude Code passes in the hook payload, and anything older
-than 7 days is pruned on the next hook run. `/clear` (SessionStart `source=clear`) deletes the
-nudge marker so the reminder re-arms for the fresh conversation.
+Files are keyed on the `session_id` Claude Code passes in the hook payload. Each hook run deletes
+those older than 7 days and nothing else, so the folder may hold other files too. `/clear`
+(SessionStart `source=clear`) deletes the nudge marker so the reminder re-arms for the fresh
+conversation.
 
 ## Tests
 
@@ -96,6 +109,7 @@ POSIX-sh hooks with python3 stdlib tests (no `jq`, no third-party packages), she
 ```
 python3 plugins/gitian-docs/hooks/tests/test_nudge.py
 python3 plugins/gitian-docs/hooks/tests/test_docs_context.py
+python3 plugins/gitian-docs/hooks/tests/test_preload.py
 ```
 
 ## Disable it

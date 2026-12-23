@@ -153,7 +153,7 @@ class VocabRevCapture(HarvestTestCase):
         self.assert_silent(proc)
 
         state = self.dump_state()
-        self.assertEqual(state["servers"][SERVER_KEY]["vocabRev"], 5)
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["vocabRev"], 5)
         self.assertEqual(state["sessions"]["sess-1"]["lastSeenVocabRev"][SERVER_KEY]["home"], 5)
 
     def test_captured_under_the_configured_server(self):
@@ -170,7 +170,7 @@ class VocabRevCapture(HarvestTestCase):
         acme = "https://kb.acme.test/api/mcp/kb"
         state = self.dump_state()
         self.assertEqual(list(state["servers"]), [acme])
-        self.assertEqual(state["servers"][acme]["vocabRev"], 5)
+        self.assertEqual(state["servers"][acme]["kbs"]["home"]["vocabRev"], 5)
         self.assertEqual(list(state["sessions"]["sess-1"]["lastSeenVocabRev"]), [acme])
         self.assertEqual(state["sessions"]["sess-1"]["lastSeenVocabRev"][acme]["home"], 5)
 
@@ -189,7 +189,7 @@ class VocabRevCapture(HarvestTestCase):
         )
 
         state = self.dump_state()
-        self.assertEqual(state["servers"][SERVER_KEY]["vocabRev"], 9)
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["vocabRev"], 9)
         self.assertEqual(state["sessions"]["sess-1"]["lastSeenVocabRev"][SERVER_KEY]["home"], 9)
 
     def test_multiple_occurrences_take_the_max(self):
@@ -201,7 +201,7 @@ class VocabRevCapture(HarvestTestCase):
         )
         self.assert_silent(proc)
         state = self.dump_state()
-        self.assertEqual(state["servers"][SERVER_KEY]["vocabRev"], 7)
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["vocabRev"], 7)
 
 
 class VocabTopicList(HarvestTestCase):
@@ -223,17 +223,17 @@ class VocabTopicList(HarvestTestCase):
         self.assert_silent(proc)
 
         state = self.dump_state()
-        server = state["servers"][SERVER_KEY]
+        home = state["servers"][SERVER_KEY]["kbs"]["home"]
         self.assertEqual(
-            server["topics"],
+            home["topics"],
             [
                 {"slug": "auth", "description": "Authentication flows", "degree": 4},
                 {"slug": "billing", "description": "", "degree": 2},
                 {"slug": "kb", "description": "", "degree": 1},
             ],
         )
-        self.assertEqual(sorted(server["undescribedTopics"]), ["billing", "kb"])
-        self.assertIn("vocabFetchedAt", server)
+        self.assertEqual(sorted(home["undescribedTopics"]), ["billing", "kb"])
+        self.assertIn("vocabFetchedAt", home)
 
         # The vocab resource read also counts as a gitianReads increment.
         self.assertEqual(state["sessions"]["sess-1"]["gitianReads"], 1)
@@ -244,7 +244,7 @@ class VocabTopicList(HarvestTestCase):
         self.assert_silent(proc)
 
         state = self.dump_state()
-        stored = state["servers"][SERVER_KEY]["topics"]
+        stored = state["servers"][SERVER_KEY]["kbs"]["home"]["topics"]
         self.assertEqual(len(stored), 200)
         self.assertEqual([t["slug"] for t in stored], ["t%03d" % i for i in range(200)])
 
@@ -261,7 +261,7 @@ class VocabTopicList(HarvestTestCase):
         # Guard passed and it IS a read (vocab resource), so gitianReads still increments --
         # only the topics/undescribedTopics/vocabFetchedAt fields are skipped.
         self.assertEqual(state["sessions"]["sess-1"]["gitianReads"], 1)
-        self.assertNotIn("topics", state["servers"].get(SERVER_KEY, {}))
+        self.assertNotIn("kbs", state["servers"].get(SERVER_KEY, {}))
 
 
 class Reads(HarvestTestCase):
@@ -303,11 +303,11 @@ class Reads(HarvestTestCase):
         self.assertEqual(state["sessions"]["sess-1"]["gitianReads"], len(suffixes))
 
     def test_read_resource_is_credited_by_uri_not_by_name(self):
-        # [[kb-scribe-delegation]]: a plugin subagent has no ReadMcpResourceTool at all, so both
-        # agents reach the vocabulary AND the static format docs through this one tool. Only the
-        # vocabulary read is KB content, so the tool name alone must not earn the credit -- the
-        # uri decides, which is what keeps a scribe's format-doc read from standing in for the
-        # orientation sweep the parent's nudge is actually asking about.
+        # A plugin subagent has no ReadMcpResourceTool at all, so both agents reach the vocabulary
+        # AND the static format docs through this one tool. Only the vocabulary read is KB content,
+        # so the tool name alone must not earn the credit -- the uri decides, which is what keeps a
+        # scribe's format-doc read from standing in for the orientation sweep the parent's nudge is
+        # actually asking about.
         name = "mcp__plugin_gitian-kb_gitian-kb__read_resource"
         self.assert_silent(
             self.run_harvest(
@@ -488,7 +488,7 @@ class NestedMcpEnvelope(HarvestTestCase):
         self.assert_silent(proc)
 
         state = self.dump_state()
-        self.assertEqual(state["servers"][SERVER_KEY]["vocabRev"], 19)
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["vocabRev"], 19)
         self.assertEqual(state["sessions"]["sess-1"]["lastSeenVocabRev"][SERVER_KEY]["home"], 19)
 
     def test_vocab_rev_and_topics_harvested_from_nested_vocab_resource_read(self):
@@ -503,9 +503,9 @@ class NestedMcpEnvelope(HarvestTestCase):
         self.assert_silent(proc)
 
         state = self.dump_state()
-        server = state["servers"][SERVER_KEY]
-        self.assertEqual(server["vocabRev"], 42)
-        self.assertEqual(server["topics"], topics)
+        home = state["servers"][SERVER_KEY]["kbs"]["home"]
+        self.assertEqual(home["vocabRev"], 42)
+        self.assertEqual(home["topics"], topics)
         self.assertEqual(state["sessions"]["sess-1"]["lastSeenVocabRev"][SERVER_KEY]["home"], 42)
 
     def test_last_publish_slug_captured_from_nested_publish_success(self):
@@ -552,10 +552,9 @@ class NestedMcpEnvelope(HarvestTestCase):
 
 
 class DelegatedWriteSurface(HarvestTestCase):
-    """[[kb-scribe-delegation]]: the write tools the SCRIBE actually reaches for. A subagent's
-    MCP traffic fires these hooks under the parent's session id (proved by probe), so what the
-    scribe does has to register here or the parent's Stop reminder nags about work that was
-    published minutes ago."""
+    """The write tools the SCRIBE actually reaches for. A subagent's MCP traffic fires these hooks
+    under the parent's session id (proved by probe), so what the scribe does has to register here or
+    the parent's Stop reminder nags about work that was published minutes ago."""
 
     def test_patch_doc_counts_as_a_publish(self):
         proc = self.run_harvest(
@@ -612,10 +611,10 @@ class DelegatedWriteSurface(HarvestTestCase):
         self.assert_silent(proc)
 
         state = self.dump_state()
-        server = state["servers"][SERVER_KEY]
-        self.assertEqual(server["topics"], topics)
-        self.assertEqual(server["vocabRev"], 51)
-        self.assertTrue(server["vocabFetchedAt"])
+        home = state["servers"][SERVER_KEY]["kbs"]["home"]
+        self.assertEqual(home["topics"], topics)
+        self.assertEqual(home["vocabRev"], 51)
+        self.assertTrue(home["vocabFetchedAt"])
         self.assertEqual(state["sessions"]["sess-1"]["gitianReads"], 1)
 
     def test_read_resource_of_a_format_doc_is_not_an_orientation_read(self):
@@ -640,16 +639,16 @@ class DelegatedWriteSurface(HarvestTestCase):
 
         state = self.dump_state()
         self.assertEqual(state["sessions"]["sess-1"].get("gitianReads", 0), 0)
-        server = state["servers"][SERVER_KEY]
+        home = state["servers"][SERVER_KEY]["kbs"]["home"]
         # The envelope is still mined for everything it legitimately carries.
-        self.assertEqual(server["vocabRev"], 12)
-        self.assertNotIn("topics", server)
+        self.assertEqual(home["vocabRev"], 12)
+        self.assertNotIn("topics", home)
 
     def _resource_response(self, uri, mime_type, text, vocab_rev=None):
-        """The REAL `read_resource` tool envelope (mcp-server.ts: `jsonResult({uri, mimeType,
-        text})`, then `stampVocabRev`). The resource's own payload is a JSON STRING nested under
-        `text` inside the content block's own JSON string -- two levels of encoding, not one,
-        which is why a reader that decodes a single level finds no `topics` key at all."""
+        """The REAL `read_resource` tool envelope (`jsonResult({uri, mimeType, text})`, then
+        `stampVocabRev`). The resource's own payload is a JSON STRING nested under `text` inside the
+        content block's own JSON string -- two levels of encoding, not one, which is why a reader
+        that decodes a single level finds no `topics` key at all."""
         payload = {"uri": uri, "mimeType": mime_type, "text": text}
         if vocab_rev is not None:
             payload["vocab_rev"] = vocab_rev
@@ -675,10 +674,10 @@ class DelegatedWriteSurface(HarvestTestCase):
         self.assert_silent(proc)
 
         state = self.dump_state()
-        server = state["servers"][SERVER_KEY]
-        self.assertEqual(server["topics"], topics)
-        self.assertEqual(server["vocabRev"], 77)
-        self.assertTrue(server["vocabFetchedAt"])
+        home = state["servers"][SERVER_KEY]["kbs"]["home"]
+        self.assertEqual(home["topics"], topics)
+        self.assertEqual(home["vocabRev"], 77)
+        self.assertTrue(home["vocabFetchedAt"])
         self.assertEqual(state["sessions"]["sess-1"]["gitianReads"], 1)
 
     def test_read_resource_vocab_envelope_records_undescribed_topics(self):
@@ -696,8 +695,8 @@ class DelegatedWriteSurface(HarvestTestCase):
             )
         )
         self.assert_silent(proc)
-        server = self.dump_state()["servers"][SERVER_KEY]
-        self.assertEqual(server["undescribedTopics"], ["stub-topic"])
+        home = self.dump_state()["servers"][SERVER_KEY]["kbs"]["home"]
+        self.assertEqual(home["undescribedTopics"], ["stub-topic"])
 
     def test_index_view_vocab_read_caches_summaries_tombstones_and_only_real_stubs(self):
         # `view: "index"` topics are `{slug, summary, aliases?}` with no `description` or
@@ -724,8 +723,9 @@ class DelegatedWriteSurface(HarvestTestCase):
         )
         self.assert_silent(proc)
         server = self.dump_state()["servers"][SERVER_KEY]
+        home = server["kbs"]["home"]
         self.assertEqual(
-            server["topics"],
+            home["topics"],
             [
                 {"slug": "auth", "description": "Auth flows.", "degree": 0},
                 {"slug": "stub-topic", "description": "", "degree": 0},
@@ -733,7 +733,7 @@ class DelegatedWriteSurface(HarvestTestCase):
             ],
         )
         # A retracted topic is not a stub awaiting a description.
-        self.assertEqual(server["undescribedTopics"], ["stub-topic"])
+        self.assertEqual(home["undescribedTopics"], ["stub-topic"])
         self.assertEqual(server["defaultKb"], {"kb": "home", "source": "home"})
 
     def test_read_resource_vocab_envelope_with_unparsable_nested_text_harvests_no_topics(self):
@@ -747,22 +747,22 @@ class DelegatedWriteSurface(HarvestTestCase):
             )
         )
         self.assert_silent(proc)
-        self.assertNotIn("topics", self.dump_state().get("servers", {}).get(SERVER_KEY, {}))
+        self.assertNotIn("kbs", self.dump_state().get("servers", {}).get(SERVER_KEY, {}))
 
 
 class PublishOutcome(HarvestTestCase):
     """A failed write must never be counted as a publish. The Stop reminder short-circuits on
     `sessions.<sid>.publishes > 0`, so one miscounted `rev_conflict` silences the nudge for the
     whole epoch -- exactly the case where the work did NOT reach the KB and the reminder is most
-    needed. Success is therefore modelled POSITIVELY from the server's real envelopes
-    (mcp-server.ts/repository.ts): a success carries a `slug` and, on the publish/patch tails, a
-    numeric `rev`; every error is `errResult({error: "<code>", ...})`, a STRING `error`."""
+    needed. Success is therefore modelled POSITIVELY from the server's real envelopes: a success
+    carries a `slug` and, on the publish/patch tails, a numeric `rev`; every error is
+    `errResult({error: "<code>", ...})`, a STRING `error`."""
 
     def _nested(self, payload, is_error=False):
         return {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": is_error}
 
     def _success_payload(self, slug="some-plan", rev=8, **extra):
-        """repository.ts::PublishSuccess as the wire actually carries it."""
+        """A write that landed, as the wire actually carries it."""
         payload = {
             "slug": slug,
             "primitive": "doc",
@@ -788,9 +788,9 @@ class PublishOutcome(HarvestTestCase):
         self.assertEqual(state["servers"][SERVER_KEY]["lastPublishSlug"], "some-plan")
 
     def test_rev_conflict_does_not_count_as_a_publish(self):
-        # THE trap: a rev_conflict carries the item's own `slug` (repository.ts::revConflictError)
-        # and no top-level marker the old raw-substring checks looked for, so slug-or-nothing
-        # detection read it as a successful publish of that very slug.
+        # THE trap: a rev_conflict carries the item's own `slug` and no top-level marker the old
+        # raw-substring checks looked for, so slug-or-nothing detection read it as a successful
+        # publish of that very slug.
         proc = self.run_harvest(
             envelope(
                 "mcp__plugin_gitian-kb_gitian-kb__patch_doc",
@@ -801,7 +801,7 @@ class PublishOutcome(HarvestTestCase):
                         "slug": "some-plan",
                         "base_rev": 6,
                         "head_rev": 8,
-                        "head": {"author": "scribe", "author_login": "arrayofone"},
+                        "head": {"author": "scribe", "author_login": "octocat"},
                         "frontmatter_changed": ["status"],
                         "body_diff": "@@ -1 +1 @@",
                         "omitted_reason": None,
@@ -860,10 +860,10 @@ class PublishOutcome(HarvestTestCase):
 
     def test_a_no_op_republish_does_not_count_as_a_publish(self):
         # The server reports a write that stored nothing as `unchanged: true` on an otherwise
-        # ordinary success envelope (repository.ts: the `noop` plan). Nothing reached the KB this
-        # session, so it must not silence the Stop reminder -- and counting it would hand an agent
-        # a way to buy credit by re-sending an old body verbatim. The vocab_rev it carries is
-        # still harvested; only the publish counter and the publish timestamps abstain.
+        # ordinary success envelope. Nothing reached the KB this session, so it must not silence the
+        # Stop reminder -- and counting it would hand an agent a way to buy credit by re-sending an
+        # old body verbatim. The vocab_rev it carries is still harvested; only the publish counter
+        # and the publish timestamps abstain.
         proc = self.run_harvest(
             envelope(
                 "mcp__plugin_gitian-kb_gitian-kb__publish_doc",
@@ -876,7 +876,7 @@ class PublishOutcome(HarvestTestCase):
         server = state["servers"][SERVER_KEY]
         self.assertNotIn("lastPublishAt", server)
         self.assertNotIn("lastPublishSlug", server)
-        self.assertEqual(server["vocabRev"], 19)
+        self.assertEqual(server["kbs"]["home"]["vocabRev"], 19)
 
     def test_a_publish_response_with_no_recognizable_envelope_is_not_counted(self):
         # No positive evidence of a write is not evidence of one. Silence beats a false credit,
@@ -1099,7 +1099,7 @@ class BatchAndCategoryWrites(HarvestTestCase):
         state = self.dump_state()
         self.assertEqual(state["sessions"]["sess-1"]["publishes"], 1)
         self.assertEqual(state["servers"][SERVER_KEY]["lastPublishSlug"], "zendesk")
-        self.assertEqual(state["servers"][SERVER_KEY]["vocabRev"], 9)
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["vocabRev"], 9)
         # publish_topic ends in the "topic" read suffix; it must not also read as an orientation.
         self.assertEqual(state["sessions"]["sess-1"].get("gitianReads", 0), 0)
 
@@ -1188,7 +1188,7 @@ class BatchWrite(HarvestTestCase):
         server = state["servers"][SERVER_KEY]
         self.assertTrue(server["lastPublishAt"])
         self.assertEqual(server["lastPublishSlug"], "second")
-        self.assertEqual(server["vocabRev"], 31)
+        self.assertEqual(server["kbs"]["home"]["vocabRev"], 31)
 
     def test_a_partly_failed_batch_still_counts_because_some_writes_landed(self):
         proc = self.batch([self.refusal(0), self.result(1, "survivor"), self.refusal(2, "rev_conflict")])
@@ -1269,7 +1269,7 @@ class BatchWrite(HarvestTestCase):
         context = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("rostering", context)
         self.assertIn("clever", context)
-        undescribed = self.dump_state()["servers"][SERVER_KEY]["undescribedTopics"]
+        undescribed = self.dump_state()["servers"][SERVER_KEY]["kbs"]["home"]["undescribedTopics"]
         self.assertEqual(sorted(undescribed), ["clever", "rostering"])
 
 
@@ -1582,7 +1582,7 @@ class LedgerCheckpoint(HarvestTestCase):
         state = self.dump_state()
         self.assertEqual(state["sessions"]["sess-1"]["publishes"], 1)
         self.assertEqual(state["servers"][SERVER_KEY]["lastPublishSlug"], "kept-slug")
-        self.assertEqual(state["servers"][SERVER_KEY]["vocabRev"], 12)
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["vocabRev"], 12)
         self.assertNotIn("checkpointAt", state["sessions"]["sess-1"].get("ledger", {}))
 
 

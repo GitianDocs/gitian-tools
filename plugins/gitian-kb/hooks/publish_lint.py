@@ -33,6 +33,8 @@ noise.
      cache is non-empty, so an unpopulated cache never produces false "did you mean"s). The server
      cannot know this: it mints any novel slug, so a typo quietly becomes a near-duplicate topic in
      the permanent vocabulary, reported back only as an ordinary `organic_topics_minted`.
+     The cache is the vocabulary of the KB the write goes to, each operation of a batch its own
+     (see `_topics_for`): another KB's topics say nothing about a slug.
 
 The rule fires at most once per (session, epoch) via its flag -- epoch bumps clear flags, per the
 state contract, so a `clear` re-arms it. If it does not fire, the hook is silent and state is
@@ -73,6 +75,7 @@ LINTED_BATCH_TOOLS = (
     "patch_memory",
 )
 BATCH_WRITE_MARKER = "batch_write"
+MEMORY_TOOLS = ("publish_memory", "patch_memory")  # a memory is never routed by `repo`
 
 
 def _parse_stdin():
@@ -120,54 +123,79 @@ def _as_slug_list(value):
     return [v for v in value if isinstance(v, str) and v]
 
 
-def _mentioned_slugs(tool_name, tool_input):
-    """Every topic/mention slug the call carries: the call's own for a standalone write, or each
-    covered operation's `args` for a batch_write, in operation order. A malformed batch (no list,
-    an operation that is not a `{tool, args}` mapping, an unlisted tool) contributes only what its
-    well-formed covered operations carry."""
+def _covered_writes(tool_name, tool_input):
+    """The `(bare tool name, arguments)` of each write in the call: its own for a standalone write,
+    or each covered operation's for a batch_write, in operation order. A malformed batch (no list,
+    an operation that is not a `{tool, args}` mapping, an unlisted tool) contributes only its
+    well-formed covered operations."""
     if BATCH_WRITE_MARKER not in tool_name:
-        return _as_slug_list(tool_input.get("topics")) + _as_slug_list(tool_input.get("mentions"))
+        return [(kb_tool.kb_tool_name(tool_name), tool_input)]
     operations = tool_input.get("operations")
     if not isinstance(operations, list):
         return []
-    slugs = []
-    for operation in operations:
-        if not isinstance(operation, dict) or operation.get("tool") not in LINTED_BATCH_TOOLS:
-            continue
-        args = operation.get("args")
-        if isinstance(args, dict):
-            slugs += _as_slug_list(args.get("topics")) + _as_slug_list(args.get("mentions"))
-    return slugs
+    return [
+        (operation["tool"], operation["args"])
+        for operation in operations
+        if isinstance(operation, dict)
+        and operation.get("tool") in LINTED_BATCH_TOOLS
+        and isinstance(operation.get("args"), dict)
+    ]
 
 
-def _cached_topics(state, server_key):
-    server = state.get("servers", {}).get(server_key)
-    topics = server.get("topics") if isinstance(server, dict) else None
-    if not isinstance(topics, list):
-        return []
-    return [t for t in topics if isinstance(t, dict) and isinstance(t.get("slug"), str)]
+def _cached_slugs(server, key):
+    topics = state_mod.kb_record(server, key).get("topics")
+    topics = topics if isinstance(topics, list) else []
+    return [t["slug"] for t in topics if isinstance(t, dict) and isinstance(t.get("slug"), str)]
 
 
-def _check_near_miss(mentioned_slugs, cached_topics):
-    """See the module docstring. Returns the advice text, or None when nothing is a near miss."""
-    if not cached_topics:
-        return None
-    cached_slugs = [t["slug"] for t in cached_topics]
-    cached_slug_set = set(cached_slugs)
+def _topics_for(server, tool, args):
+    """The cached topic slugs a write is compared with, and the set it is never told to change.
 
-    offenders = []
-    seen = set()
+    A write that names its `kb` is compared with that KB's vocabulary, and one this machine has
+    never read says nothing. Without `kb`, a doc or journal entry about a repo goes to that owner's
+    organization KB (`<owner>/team`) when the caller has one -- as far as this hook can tell, when
+    this machine has met it -- and everything else to the connection's default. The server decides
+    that, with routes this hook does not know, so a slug any other KB here has as a topic is then
+    left alone."""
+    named = state_mod.kb_key(args.get("kb"))
+    if named:
+        slugs = _cached_slugs(server, named)
+        return slugs, set(slugs)
+    key = state_mod.default_kb_key(server)
+    repo = args.get("repo")
+    if tool not in MEMORY_TOOLS and isinstance(repo, str):
+        organization = state_mod.kb_key(repo.partition("/")[0] + "/team")
+        if state_mod.kb_record(server, organization):
+            key = organization
+    kbs = server.get("kbs")
+    known = {slug for kb in (kbs if isinstance(kbs, dict) else {}) for slug in _cached_slugs(server, kb)}
+    return _cached_slugs(server, key), known
+
+
+def _near_misses(mentioned_slugs, cached_slugs, known):
+    """`(slug, the cached slug it is probably meant to be)` for each slug that is not a topic."""
+    found = []
     for slug in mentioned_slugs:
-        if slug in cached_slug_set or slug in seen:
+        if slug in known:
             continue
-        seen.add(slug)
         best_match, best_distance = None, None
         for cached_slug in cached_slugs:
             distance = _levenshtein(slug, cached_slug)
             if distance <= NEAR_MISS_MAX_DISTANCE and (best_distance is None or distance < best_distance):
                 best_match, best_distance = cached_slug, distance
         if best_match is not None:
-            offenders.append((slug, best_match))
+            found.append((slug, best_match))
+    return found
+
+
+def _check_near_miss(writes, server):
+    """See the module docstring. Returns the advice text, or None when nothing is a near miss."""
+    offenders = []
+    for tool, args in writes:
+        mentioned = _as_slug_list(args.get("topics")) + _as_slug_list(args.get("mentions"))
+        for offender in _near_misses(mentioned, *_topics_for(server, tool, args)):
+            if offender not in offenders:
+                offenders.append(offender)
 
     if not offenders:
         return None
@@ -218,10 +246,10 @@ def lint(payload):
         if flags.get(NEAR_MISS_FLAG):
             return None
 
-        # The vocabulary harvest.py cached for this server (server_url.py names it for every hook).
-        cached_topics = _cached_topics(state, server_url.server_key())
-        mentioned = _mentioned_slugs(tool_name, tool_input)
-        return _check_near_miss(mentioned, cached_topics)
+        # What harvest.py cached for this server (server_url.py names it for every hook).
+        server = state["servers"].get(server_url.server_key())
+        server = server if isinstance(server, dict) else {}
+        return _check_near_miss(_covered_writes(tool_name, tool_input), server)
 
     return decide
 

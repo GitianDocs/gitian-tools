@@ -421,6 +421,102 @@ class DirectoryTracking(ActionsTestCase):
         )
 
 
+class WhereItEnded(ActionsTestCase):
+    """`after=True`: `cwd` is where the command LEFT the shell, so its own `cd`s are already in it."""
+
+    def dirs_after(self, command, cwd):
+        actions = bash_actions.parse(command, cwd, after=True)
+        return [action["dir"] for action in actions if action["kind"] == "commit"]
+
+    def test_what_follows_the_last_cd_ran_where_the_shell_now_stands(self):
+        for command, cwd in (
+            ("cd packages/api && git commit", "/repo/packages/api"),
+            ("cd ../.. && git add -A && git commit", "/repo"),
+            ("cd /repo && git commit", "/repo"),
+            ("cd - && git commit", "/repo"),
+            ("cd /elsewhere && make && cd - && git commit", "/repo"),
+            ('cd "$REPO" && git commit', "/repo"),
+            ("pushd packages/api && make && popd && git commit", "/repo"),
+            ("if test -d sub; then cd sub; fi; git commit", "/repo/sub"),
+            ("cd gone; git commit", "/repo"),  # the cd failed, so the shell never moved
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.dirs_after(command, cwd), [cwd])
+
+    def test_an_absolute_cd_is_believed_over_the_payload(self):
+        self.assertEqual(self.dirs_after("cd /repo && git commit", "/"), ["/repo"])
+        self.assertEqual(self.dirs_after("cd ~/proj && git commit", "/"), [HOME + "/proj"])
+
+    def test_what_came_before_the_last_cd_is_worked_back_when_the_way_led_down(self):
+        self.assertEqual(
+            self.dirs_after(
+                "cd packages/api && git commit; cd ../web && git commit", "/r/packages/web"
+            ),
+            ["/r/packages/api", "/r/packages/web"],
+        )
+        self.assertEqual(self.dirs_after("git commit && cd packages/web", "/r/packages/web"), ["/r"])
+        self.assertEqual(self.dirs_after("git commit && cd web", "/web"), ["/"])
+        # Back where it started: the start is the end.
+        self.assertEqual(self.dirs_after("cd kb && git commit && cd ..", "/r"), ["/r/kb"])
+        self.assertEqual(self.dirs_after("cd kb && git commit && cd -", "/r"), ["/r/kb"])
+
+    def test_a_way_the_text_cannot_retrace_is_read_from_where_the_shell_now_stands(self):
+        self.assertEqual(self.dirs_after("git commit && cd ../web", "/work/web"), ["/work/web"])
+        self.assertEqual(
+            self.dirs_after("cd ../web && git commit; cd ../api && git commit", "/work/api"),
+            ["/work/web", "/work/api"],
+        )
+
+    def test_a_subshell_never_moved_the_shell(self):
+        self.assertEqual(
+            self.dirs_after("(cd sub && git commit) && git commit", "/r"), ["/r/sub", "/r"]
+        )
+        self.assertEqual(
+            self.dirs_after("cd kb && (cd src && git commit) && git commit", "/r/kb"),
+            ["/r/kb/src", "/r/kb"],
+        )
+        self.assertEqual(self.dirs_after("echo $(cd /x && pwd) && git commit", "/r"), ["/r"])
+
+    def test_a_write_and_git_dash_c_resolve_from_the_same_place(self):
+        actions = bash_actions.parse(
+            "cd src && echo x > a.txt && git -C ../../gadgets commit", "/r/src", after=True
+        )
+        self.assertEqual(
+            actions,
+            [
+                {"kind": "write", "dir": "/r/src", "paths": ["/r/src/a.txt"]},
+                {"kind": "commit", "dir": "/gadgets"},
+            ],
+        )
+
+    def test_a_command_without_a_cd_reads_the_same_either_way(self):
+        for command in ("git commit", "echo x > a.txt", "git -C sub commit"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    bash_actions.parse(command, "/r", after=True), bash_actions.parse(command, "/r")
+                )
+
+
+class KeepsCwd(unittest.TestCase):
+    """The setting that undoes every `cd`. Claude Code 2.1.355 was run with each of these values: a
+    hook that takes another set of them for on looks for a commit in the wrong folder."""
+
+    SETTING = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"
+
+    def test_it_is_on_for_the_values_claude_code_takes_for_on(self):
+        for value in ("1", "true", "TRUE", " yes ", "on"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {self.SETTING: value}):
+                self.assertTrue(bash_actions.keeps_cwd())
+
+    def test_it_is_off_for_every_other_value_and_when_it_is_not_set(self):
+        for value in ("0", "false", "", "2"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {self.SETTING: value}):
+                self.assertFalse(bash_actions.keeps_cwd())
+        with mock.patch.dict(os.environ):
+            os.environ.pop(self.SETTING, None)
+            self.assertFalse(bash_actions.keeps_cwd())
+
+
 class PrCreate(ActionsTestCase):
     def test_title_repo_and_head_come_from_their_flags(self):
         self.assertEqual(
@@ -934,7 +1030,7 @@ class WriteSignatures(ActionsTestCase):
             )
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/cfg/"}):
             self.assertEqual(self.parse("echo x > /cfg/projects/a"), [])
-        # A relative value is ignored, exactly as orientation-check.sh ignores it.
+        # A relative value is ignored, exactly as orientation_check.py ignores it.
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "rel"}):
             self.assertEqual(self.written("echo x > rel/projects/a"), [CWD + "/rel/projects/a"])
 

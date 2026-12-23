@@ -1,8 +1,8 @@
 #!/bin/sh
 # lib-instrumented.sh -- shared "is this repo gitian-instrumented?" probe for the gitian-docs
-# plugin's hooks.
+# plugin's hooks, and for preload.sh, which answers the same question for the skill and the command.
 #
-# Sourced (never executed) from a hook script living in this same hooks/ directory, via the
+# Sourced (never executed) from a script living in this same hooks/ directory, via the
 # script-dir pattern:
 #   d=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd); . "$d/lib-instrumented.sh"
 # Sourcing with `.` does not change $0 -- it stays the calling hook's own path -- so a caller
@@ -18,7 +18,8 @@
 #   gd_state_dir                       -- print (and lazily create) the plugin's state directory
 #   gd_session_id HOOK_JSON            -- print the session id for the current hook invocation
 #   gd_instrumented PROJECT_DIR SESSID -- print `gitian-dir`, `annotations`, or nothing
-#   gd_prune                           -- drop state files older than 7 days
+#   gd_session_project SESSID          -- print the project dir this session's hooks asked about
+#   gd_prune                           -- drop our own state files older than 7 days
 
 # gd_state_dir -- where per-session markers and probe caches live. GITIAN_DOCS_STATE_DIR wins
 # (tests point it at a tempdir); otherwise it sits beside the other Claude Code state under
@@ -48,16 +49,22 @@ gd_session_id() {
   return 0
 }
 
-# gd_instrumented PROJECT_DIR SESSION_ID -- is PROJECT_DIR a repo that uses gitian?
+# gd_instrumented PROJECT_DIR SESSION_ID [AGAIN] -- is PROJECT_DIR a repo that uses gitian?
 # Prints `gitian-dir` when a .gitian/ config directory exists, `annotations` when tracked
 # non-markdown source carries an `@gitian:` tag, and nothing otherwise. Markdown/text files are
 # excluded deliberately: prose that merely *documents* the syntax (a README, an adoption prompt,
 # this plugin's own skill) must not make a repo look instrumented.
 #
+# Outside a git repository nothing is tracked, so only .gitian/ counts there and the folder is
+# never searched. It can be a whole home directory, and a search that the hook's timeout stops
+# never gets to cache its answer, so it would start over on every edit.
+#
 # The verdict is cached per session in <state>/probe-<SESSION_ID> as "<verdict>\t<PROJECT_DIR>"
 # (an empty verdict is cached too, as just "\t<PROJECT_DIR>") so a PostToolUse hook firing on
 # every edit costs one file read rather than one repo-wide grep. The recorded project dir is
-# part of the cache: a session that moves to a different project recomputes and overwrites.
+# part of the cache: a session that moves to a different project recomputes and overwrites. With
+# AGAIN set (to anything), so does a cached empty verdict: the repo may have been given its first
+# annotation since.
 gd_instrumented() {
   _gd_proj="${1:-}"
   _gd_isid="${2:-}"
@@ -70,8 +77,11 @@ gd_instrumented() {
       _gd_line="$(head -n 1 "$_gd_cache" 2>/dev/null || true)"
       if [ "$(printf '%s' "$_gd_line" | cut -f 2-)" = "$_gd_proj" ]; then
         _gd_hitv="$(printf '%s' "$_gd_line" | cut -f 1)"
-        [ -n "$_gd_hitv" ] && printf '%s\n' "$_gd_hitv"
-        return 0
+        if [ -n "$_gd_hitv" ]; then
+          printf '%s\n' "$_gd_hitv"
+          return 0
+        fi
+        [ -n "${3:-}" ] || return 0
       fi
     fi
   fi
@@ -80,30 +90,42 @@ gd_instrumented() {
   if [ -d "$_gd_proj/.gitian" ]; then
     _gd_verdict="gitian-dir"
   else
-    _gd_hit="$(git -C "$_gd_proj" grep -l -I -e '@gitian:' -- . \
+    # The override: git can be configured to search the folder itself when there is no repo.
+    _gd_hit="$(git -C "$_gd_proj" -c grep.fallbackToNoIndex=false grep -l -I -e '@gitian:' -- . \
       ':(exclude)node_modules' ':(exclude)*.md' ':(exclude)*.mdx' ':(exclude)*.txt' \
       2>/dev/null | head -n 1)"
-    if [ -z "$_gd_hit" ] && ! git -C "$_gd_proj" rev-parse --git-dir >/dev/null 2>&1; then
-      # Not a git repo at all -- git grep can't answer, so walk the tree directly.
-      _gd_hit="$(grep -rIl --exclude-dir=node_modules --exclude-dir=.git \
-        --exclude='*.md' --exclude='*.mdx' --exclude='*.txt' \
-        -e '@gitian:' "$_gd_proj" 2>/dev/null | head -n 1)"
-    fi
     [ -n "$_gd_hit" ] && _gd_verdict="annotations"
   fi
 
   if [ -n "$_gd_cache" ]; then
-    printf '%s\t%s\n' "$_gd_verdict" "$_gd_proj" >"$_gd_cache" 2>/dev/null || true
+    { printf '%s\t%s\n' "$_gd_verdict" "$_gd_proj" >"$_gd_cache"; } 2>/dev/null || true
   fi
 
   [ -n "$_gd_verdict" ] && printf '%s\n' "$_gd_verdict"
   return 0
 }
 
-# gd_prune -- state files are per-session and never explicitly cleaned up, so drop anything
-# older than a week on each hook run. Fail-open and silent.
+# gd_session_project SESSION_ID -- the project dir recorded with this session's verdict, i.e. the
+# one the hooks asked about; nothing when no hook has run. For a script that is not a hook, which
+# Claude Code does not give CLAUDE_PROJECT_DIR.
+gd_session_project() {
+  [ -n "${1:-}" ] || return 0
+  head -n 1 "$(gd_state_dir)/probe-$1" 2>/dev/null | cut -f 2-
+  return 0
+}
+
+# gd_prune -- state files are per-session and never explicitly cleaned up, so drop our own once
+# they are older than a week, on each hook run. Fail-open and silent.
+#
+# GITIAN_DOCS_STATE_DIR may name a folder that other programs keep files in, so only what a hook
+# wrote may go: a file with one of our two names, directly in that folder. `probe-` is a name
+# anybody might pick, so such a file must also hold a cached verdict, that one line and no more.
 gd_prune() {
   _gd_pd="$(gd_state_dir)"
-  [ -n "$_gd_pd" ] && find "$_gd_pd" -type f -mtime +7 -delete 2>/dev/null
+  [ -n "$_gd_pd" ] || return 0
+  find "$_gd_pd" -maxdepth 1 -type f -mtime +7 \( -name 'gitian-docs-nudge-*' -o \
+    \( -name 'probe-*' -exec awk '
+      NR > 1 || !/^(gitian-dir|annotations)?\t/ { exit 1 }
+      END { if (!NR) exit 1 }' {} \; \) \) -delete 2>/dev/null
   return 0
 }

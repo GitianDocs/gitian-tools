@@ -1,19 +1,20 @@
 ---
 name: gitian-docs
 description: Use when changing code in a repo instrumented with gitian (a `.gitian/` directory or `@gitian` annotations present) — keep annotations and paired docs in sync as part of the change — when adopting gitian documentation in a repo, and when you need to find or read code, a symbol or an `@gitian` annotation in a gitian-connected repository (the `code_*` tools), including its pull requests.
-allowed-tools: Bash(test:*), Bash(git diff:*), Bash(head:*)
+allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/hooks/preload.sh":*), Bash(git diff:*), Bash(head:*)
 ---
 
 # gitian-docs
 
 ## Preloaded context
 
-- Instrumented (`.gitian/` present): !`test -d .gitian && echo yes || echo no`
-- Changed files (working tree vs HEAD): !`git diff --name-only HEAD 2>/dev/null | head -20`
+!`sh "${CLAUDE_PLUGIN_ROOT}/hooks/preload.sh" "${CLAUDE_SESSION_ID}"`
 
 Preloaded so the duty pass starts from the actual change set — no tool calls needed to discover
-what moved. If the changed-files list is empty or the repo isn't instrumented, there is likely
-nothing to do here.
+what moved. `??` marks a new file, or a new folder when it ends in `/`. The last commit is listed
+because the pass is due right after a commit too: its files count when you just made it. If the
+repo isn't instrumented, or neither list holds a change of yours, there is likely nothing to do
+here. `not known` is not an answer: find out yourself.
 
 Gitian renders `@gitian` annotations and paired `docs/` markdown together as always-in-sync
 documentation. That only stays true if every code change that touches documented behavior also

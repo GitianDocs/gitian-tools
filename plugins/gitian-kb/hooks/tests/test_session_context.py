@@ -38,17 +38,16 @@ import ledger as ledger_mod  # noqa: E402  (the module the hook records into liv
 
 SERVER_KEY = "https://gitian.dev/api/mcp/kb"  # default GITIAN_KB_URL, per the state contract
 
-# [[kb-scribe-delegation]]: the static context's budget. The RAG/multi-KB/base_rev/schema-authority
-# paragraphs are gone -- the agents carry that discipline now -- and what is left is the delegation
-# directive, which has to stay small enough that injecting it into every session is free.
+# The static context's budget. The RAG/multi-KB/base_rev/schema-authority paragraphs are gone -- the
+# agents carry that discipline now -- and what is left is the delegation directive, which has to
+# stay small enough that injecting it into every session is free.
 MAX_STATIC_CONTEXT_CHARS = 1200
 
-# Pinned literals every SessionStart source must reproduce verbatim (see
-# packages/kb/src/plugin-contract.test.ts and the plan's "honor verbatim" list).
+# Pinned literals every SessionStart source must reproduce verbatim.
 PINNED_RUNTIME_LITERALS = (
     '"hookEventName":"SessionStart"',
     "additionalContext",
-    # [[kb-scribe-delegation]]: the two agents by name, and the primary's own half of the split --
+    # The two agents by name, and the primary's own half of the split --
     # it decides WHEN and WHAT, never how, and never publishes on its own initiative.
     "kb-librarian",
     "kb-scribe",
@@ -87,10 +86,14 @@ def _topic(slug, description="", degree=1):
     return {"slug": slug, "description": description, "degree": degree}
 
 
+def _server(rev, *topics, **record):
+    """The `servers.<url>` fixture shape: what harvest.py cached of the default KB, `home`."""
+    return {"kbs": {"home": {"vocabRev": rev, "topics": list(topics), **record}}}
+
+
 def _last_seen(rev):
-    """Build the sessions.<sid>.lastSeenVocabRev[server][kb] fixture shape (state.py's
-    _SESSION_DEFAULTS): a single (SERVER_KEY, "home") observation -- the default bucket every
-    reader/writer in this plugin falls back to (see session_digest.py's DEFAULT_KB_SLUG)."""
+    """The sessions.<sid>.lastSeenVocabRev[server][kb] fixture shape (state.py's
+    _SESSION_DEFAULTS): one observation, of the default KB."""
     return {SERVER_KEY: {"home": rev}}
 
 
@@ -208,7 +211,7 @@ class DelegationDirective(SessionContextTestCase):
     def test_the_retired_pre_delegation_paragraphs_are_gone(self):
         # The discipline they carried lives in the agents now; repeating it here is what made the
         # static context ~2.5 KB on every SessionStart.
-        self.seed_state(servers={SERVER_KEY: {"vocabRev": 7, "topics": [_topic("kb", "d", 4)]}})
+        self.seed_state(servers={SERVER_KEY: _server(7, _topic("kb", "d", 4))})
         context = self.context_of(self.run_hook(self.envelope("startup")), "startup")
         for retired in (
             "RAG discipline",
@@ -267,7 +270,7 @@ class DelegatedSession(SessionContextTestCase):
         # The resume tail points at kb-librarian, and stamping would record the PARENT's session
         # (a subagent's hooks run under it) as having seen a vocabulary nobody read.
         self.seed_state(
-            servers={SERVER_KEY: {"vocabRev": 9, "topics": [_topic("kb", "d", 1)]}},
+            servers={SERVER_KEY: _server(9, _topic("kb", "d", 1))},
             sessions={"sess-sub": _session_defaults(lastSeenVocabRev=_last_seen(3))},
         )
         context = self.context_of(self.run_hook(self.delegated("resume")), "resume")
@@ -325,11 +328,12 @@ class NoVocabDigest(SessionContextTestCase):
     def test_startup_never_emits_a_digest_even_with_a_full_cache(self):
         self.seed_state(
             servers={
-                SERVER_KEY: {
-                    "vocabRev": 4,
-                    "vocabFetchedAt": "2026-07-18T10:00:00Z",
-                    "topics": [_topic("auth", "Authentication flows", 5), _topic("billing", "", 2)],
-                }
+                SERVER_KEY: _server(
+                    4,
+                    _topic("auth", "Authentication flows", 5),
+                    _topic("billing", "", 2),
+                    vocabFetchedAt="2026-07-18T10:00:00Z",
+                )
             }
         )
         context = self.context_of(self.run_hook(self.envelope("startup")), "startup")
@@ -339,7 +343,7 @@ class NoVocabDigest(SessionContextTestCase):
 
     def test_clear_still_bumps_the_epoch(self):
         self.seed_state(
-            servers={SERVER_KEY: {"vocabRev": 2, "topics": [_topic("kb", "Knowledge base", 3)]}},
+            servers={SERVER_KEY: _server(2, _topic("kb", "Knowledge base", 3))},
             sessions={"sess-clear": _session_defaults(epoch=0, flags={"orientation": True})},
         )
         context = self.context_of(
@@ -361,7 +365,7 @@ class NoVocabDigest(SessionContextTestCase):
     def test_every_source_stamps_last_seen_vocab_rev(self):
         # The digest is gone but the stamping is not: harvest.py and the resume delta line both
         # read this bucket, so a session that skipped it would report a stale "vocab moved".
-        self.seed_state(servers={SERVER_KEY: {"vocabRev": 6, "topics": [_topic("kb", "d", 1)]}})
+        self.seed_state(servers={SERVER_KEY: _server(6, _topic("kb", "d", 1))})
         self.run_hook(self.envelope("startup", session_id="sess-stamp"))
         state = self.dump_state()
         self.assertEqual(state["sessions"]["sess-stamp"]["lastSeenVocabRev"][SERVER_KEY]["home"], 6)
@@ -371,7 +375,7 @@ class ResumeProfile(SessionContextTestCase):
     def test_unmoved_vocab_rev_adds_no_delta_line(self):
         recent = _iso(datetime.now(timezone.utc) - timedelta(minutes=5))
         self.seed_state(
-            servers={SERVER_KEY: {"vocabRev": 5, "topics": [_topic("kb", "d", 1)]}},
+            servers={SERVER_KEY: _server(5, _topic("kb", "d", 1))},
             sessions={
                 "sess-r1": _session_defaults(lastSeenVocabRev=_last_seen(5), updatedAt=recent)
             },
@@ -385,7 +389,7 @@ class ResumeProfile(SessionContextTestCase):
     def test_moved_vocab_rev_adds_exactly_one_delta_line_pointing_at_the_librarian(self):
         recent = _iso(datetime.now(timezone.utc) - timedelta(minutes=5))
         self.seed_state(
-            servers={SERVER_KEY: {"vocabRev": 9, "topics": [_topic("kb", "d", 1)]}},
+            servers={SERVER_KEY: _server(9, _topic("kb", "d", 1))},
             sessions={
                 "sess-r2": _session_defaults(lastSeenVocabRev=_last_seen(5), updatedAt=recent)
             },
@@ -406,8 +410,8 @@ class ResumeProfile(SessionContextTestCase):
         recent = _iso(datetime.now(timezone.utc) - timedelta(minutes=5))
         self.seed_state(
             servers={
-                acme: {"vocabRev": 9, "topics": [_topic("kb", "d", 1)]},
-                SERVER_KEY: {"vocabRev": 30, "topics": [_topic("kb", "d", 1)]},
+                acme: _server(9, _topic("kb", "d", 1)),
+                SERVER_KEY: _server(30, _topic("kb", "d", 1)),
             },
             sessions={
                 "sess-r2": _session_defaults(
@@ -429,7 +433,7 @@ class ResumeProfile(SessionContextTestCase):
     def test_stale_session_adds_staleness_line(self):
         stale = _iso(datetime.now(timezone.utc) - timedelta(hours=13))
         self.seed_state(
-            servers={SERVER_KEY: {"vocabRev": 3, "topics": [_topic("kb", "d", 1)]}},
+            servers={SERVER_KEY: _server(3, _topic("kb", "d", 1))},
             sessions={
                 "sess-r3": _session_defaults(lastSeenVocabRev=_last_seen(3), updatedAt=stale)
             },
@@ -444,7 +448,7 @@ class ResumeProfile(SessionContextTestCase):
         # lastSeenVocabRev has no bucket for this (server, kb) yet -- nothing to say "moved" from.
         recent = _iso(datetime.now(timezone.utc) - timedelta(minutes=5))
         self.seed_state(
-            servers={SERVER_KEY: {"vocabRev": 9, "topics": [_topic("kb", "d", 1)]}},
+            servers={SERVER_KEY: _server(9, _topic("kb", "d", 1))},
             sessions={"sess-r4": _session_defaults(lastSeenVocabRev={}, updatedAt=recent)},
         )
         context = self.context_of(
@@ -454,7 +458,7 @@ class ResumeProfile(SessionContextTestCase):
 
     def test_resume_never_bumps_epoch_and_flags_survive(self):
         self.seed_state(
-            servers={SERVER_KEY: {"vocabRev": 3, "topics": [_topic("kb", "d", 1)]}},
+            servers={SERVER_KEY: _server(3, _topic("kb", "d", 1))},
             sessions={
                 "sess-r5": _session_defaults(
                     epoch=2, lastSeenVocabRev=_last_seen(3), flags={"orientation": True}
@@ -472,7 +476,7 @@ class ResumeProfile(SessionContextTestCase):
     def test_resume_stamps_last_seen_vocab_rev_to_cache(self):
         recent = _iso(datetime.now(timezone.utc) - timedelta(minutes=5))
         self.seed_state(
-            servers={SERVER_KEY: {"vocabRev": 9, "topics": [_topic("kb", "d", 1)]}},
+            servers={SERVER_KEY: _server(9, _topic("kb", "d", 1))},
             sessions={
                 "sess-r6": _session_defaults(lastSeenVocabRev=_last_seen(5), updatedAt=recent)
             },
@@ -631,7 +635,7 @@ class LedgerCarryOver(SessionContextTestCase):
         session = _ledger_session(events=[_commit(13 * 60)])
         session.update(lastSeenVocabRev=_last_seen(5), updatedAt=_ago(hours=13))
         self.seed_state(
-            servers={SERVER_KEY: {"vocabRev": 9, "topics": [_topic("kb", "d", 1)]}},
+            servers={SERVER_KEY: _server(9, _topic("kb", "d", 1))},
             sessions={self.SID: session},
         )
         context = self.start("resume")
@@ -681,7 +685,7 @@ class LedgerCarryOver(SessionContextTestCase):
 
 class PinnedLiteralsAndRobustness(SessionContextTestCase):
     def test_every_source_is_valid_json_with_pinned_literals(self):
-        self.seed_state(servers={SERVER_KEY: {"vocabRev": 1, "topics": [_topic("kb", "d", 1)]}})
+        self.seed_state(servers={SERVER_KEY: _server(1, _topic("kb", "d", 1))})
         for source in ("startup", "resume", "clear", "compact", "totally-unknown-source"):
             proc = self.run_hook(self.envelope(source, session_id="sess-pinned-%s" % source))
             self.assertEqual(proc.returncode, 0, msg="source=%r stderr=%r" % (source, proc.stderr))
@@ -690,7 +694,7 @@ class PinnedLiteralsAndRobustness(SessionContextTestCase):
             json.loads(proc.stdout)  # must parse
 
     def test_unknown_source_behaves_like_startup(self):
-        self.seed_state(servers={SERVER_KEY: {"vocabRev": 1, "topics": [_topic("kb", "d", 1)]}})
+        self.seed_state(servers={SERVER_KEY: _server(1, _topic("kb", "d", 1))})
         context = self.context_of(self.run_hook(self.envelope("some-future-source")), "unknown")
         self.assertNotIn("compaction just squashed", context)  # not the compact tail
         self.assertIn("kb-scribe", context)

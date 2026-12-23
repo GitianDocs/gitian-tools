@@ -104,7 +104,7 @@ the scribe reads it. What it cannot derive without you:
 - `kb` — the target, never blank: the KB the human named, else the `kb` label of the hit being
   revised, else `auto` (let `repo` routing decide).
 - `project` from the working directory — never the doc title. Sibling worktrees (`repo-feature`)
-  share the parent repo's project; closely named repos (`minga` vs `minga-platform`) are distinct
+  share the parent repo's project; closely named repos (`acme` vs `acme-platform`) are distinct
   projects: exact basename, never a prefix match.
 - `repo` from `git remote get-url origin` as `owner/name`; explicit `null` if none.
 - `status` is the DOCUMENT's lifecycle, `impl_status` the CODE's — they legitimately diverge.

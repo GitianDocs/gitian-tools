@@ -30,8 +30,8 @@ come through the `read_resource` tool.
   hit, `file_intents` when repo-bound, and `home` docs for an org repo whose team KB exists (move
   candidates).
 - **Targeted digest:** `search`, `get` the two or three best hits, answer with the slug behind each
-  claim. One `changes` call answers "what moved since"; one `list` with `facets: true` answers a
-  count.
+  claim. One `changes` call answers "what moved since" (and one for each KB its warning says was
+  not asked); one `list` with `facets: true` answers a count.
 - **Vocab-delta refresh** when `vocab_rev` moved: report only what changed since the primary's rev.
 - **Dedupe candidate proposals:** `neighbors` at high weight plus a `search` on the title; report
   pairs and stop.

@@ -1,12 +1,13 @@
 ---
 description: Run a gitian instrumentation pass over the current changes
-allowed-tools: Bash(git:*), Bash(cat:*), Bash(head:*)
+allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/hooks/preload.sh":*), Bash(git:*), Bash(cat:*), Bash(head:*)
 ---
 
-Changed files (working tree vs `HEAD`): !`git -C . diff --name-only HEAD`
+!`sh "${CLAUDE_PLUGIN_ROOT}/hooks/preload.sh" "${CLAUDE_SESSION_ID}" full`
 
-Project config, first 40 lines if present (`.gitian/config.yaml` — categories, kinds, defaults):
-!`cat .gitian/config.yaml 2>/dev/null | head -40`
+`??` marks a new file, or a new folder when it ends in `/`. The last commit's files count when that
+commit is part of the current work. In a repo that isn't instrumented this pass would add the first
+gitian markup: go on only if the user asked for it.
 
 Annotate the changed files above per the gitian-docs skill and the canonical spec
 (`https://gitian.dev/gitian-adoption-prompt.md`). For each file, apply the duty table: update any

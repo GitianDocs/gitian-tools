@@ -6,9 +6,10 @@ harvest.sh, itself registered as a PostToolUse hook matching the KB server's too
 (`mcp__(plugin_gitian-kb_)?[gG][iI][tT][iI][aA][nN]-[kK][bB]__.*`, see kb_tool.py) or ReadMcpResourceTool --
 never the code server's tools, whose names a looser pattern would also catch.
 Passively mines every gitian-kb MCP call for state worth remembering across turns/sessions: the
-server's vocab revision, a cached snapshot of its topic list, discipline counters (gitianReads,
-publishes), and publish/append timestamps -- all folded into the shared state file (see state.py)
-behind a single locked read-modify-write per invocation.
+vocab revision of the KB it concerns and a cached snapshot of that KB's topic list (each KB has its
+own of both, see `_counted_kb`), discipline counters (gitianReads, publishes), and publish/append
+timestamps -- all folded into the shared state file (see state.py) behind a single locked
+read-modify-write per invocation.
 
 It is also the one place that learns a KB write LANDED, which is what moves the activity ledger's
 checkpoint (ledger.py): a successful CONTENT write (`CONTENT_WRITE_TOOLS`, or a batch_write that
@@ -44,21 +45,15 @@ import plugin_update
 import server_url
 import state as state_mod
 
-# Multi-KB phase 1 (see [[multi-kb-core-plan]]): sessions.<sid>.lastSeenVocabRev is keyed per
-# (server, kb) now (state.py's _SESSION_DEFAULTS), not a bare scalar -- harvest.py doesn't parse
-# which kb a response targeted, so every observation here lands in the "home" bucket, same
-# fallback session_digest.py's own reader/writer use.
-DEFAULT_KB_SLUG = "home"
-
-# Tools whose NAME alone makes a call an orientation read. `read_resource` is deliberately ABSENT
-# ([[kb-scribe-delegation]]): it is the server's own resource-read tool -- the only channel a
-# plugin SUBAGENT has, since it carries no ReadMcpResourceTool in its registry -- but four of its
-# five uris are the STATIC `gitian-kb://format/*` publish-format instructions, which expose no KB
-# content whatsoever. Crediting those would let any scribe dispatch satisfy the parent's
-# orientation check ("has anything in this session looked at the KB yet") with no sweep having
-# happened. Only `gitian-kb://vocab` is real KB content, and `_is_vocab_read` credits it below --
-# matching the other spelling of the same read, `ReadMcpResourceTool`, which has never counted for
-# a format uri either.
+# Tools whose NAME alone makes a call an orientation read. `read_resource` is deliberately ABSENT:
+# it is the server's own resource-read tool -- the only channel a plugin SUBAGENT has, since it
+# carries no ReadMcpResourceTool in its registry -- but four of its five uris are the STATIC
+# `gitian-kb://format/*` publish-format instructions, which expose no KB content whatsoever.
+# Crediting those would let any scribe dispatch satisfy the parent's orientation check ("has
+# anything in this session looked at the KB yet") with no sweep having happened. Only
+# `gitian-kb://vocab` is real KB content, and `_is_vocab_read` credits it below -- matching the
+# other spelling of the same read, `ReadMcpResourceTool`, which has never counted for a format uri
+# either.
 READ_SUFFIXES = (
     "get",
     "search",
@@ -102,6 +97,9 @@ CONTENT_WRITE_TOOLS = (
     "patch_memory",
 )
 MAX_TOPICS = 200
+# Every hook call reads and rewrites the state file, so only the vocabularies read last are kept.
+MAX_VOCABULARIES = 8
+VOCABULARY_FIELDS = ("topics", "undescribedTopics", "vocabFetchedAt")
 
 # Fallback regex for the ORIGINAL, unnested/top-level shape (e.g. a test fixture or a future
 # transport that puts this field directly on the envelope/response, not inside an MCP content
@@ -112,16 +110,15 @@ MAX_TOPICS = 200
 # _decoded_blocks. Kept here as the fallback for the unnested shape.
 VOCAB_REV_RE = re.compile(r'"vocab_rev"\s*:\s*(\d+)')
 
-# The mint-description follow-up (T8): the live server warning shape (linksWarnings() in
-# src/lib/kb/mcp-server.ts, documented in docs/kb-mcp-transport.md) is a LintWarning object
+# The mint-description follow-up: the live server warning is an object
 # {"code": "organic_topics_minted", "path": "topics", "note": "auto-minted as organic, live
 # immediately: <slug>[, <slug>...]"} -- slugs live in the prose `note`, not as a structured
-# array. `_find_mint_warning` also tolerates a hypothetical/forward-compatible shape where
+# array. `_find_mint_warnings` also tolerates a hypothetical/forward-compatible shape where
 # "organic_topics_minted" is itself a JSON member holding the slugs directly (list of strings,
 # list of {"slug": ...} objects, or a dict nesting either under a wrapper key) -- kept as a
-# defensive fallback per the spec, even though it isn't what the server emits today.
+# defensive fallback, even though it isn't what the server emits today.
 MINT_WARNING_CODE = "organic_topics_minted"
-MINT_SLUG_TOKEN_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")  # same kebab shape as topicSlugIssue
+MINT_SLUG_TOKEN_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")  # the kebab shape the server accepts
 
 
 def _parse_stdin():
@@ -236,10 +233,9 @@ def _decoded_blocks(tool_response):
 
 def _max_vocab_rev(raw_text, tool_response):
     """max() over every vocab_rev found anywhere: the raw-stdin regex (the original, unnested/
-    top-level shape -- kept as a fallback, scoped to the whole raw envelope per the original
-    spec) PLUS a top-level "vocab_rev" int found inside any successfully-decoded nested text
-    block (the real MCP wire shape -- see _decoded_blocks). None when nothing is found either
-    way."""
+    top-level shape -- kept as a fallback, scoped to the whole raw envelope) PLUS a top-level
+    "vocab_rev" int found inside any successfully-decoded nested text block (the real MCP wire
+    shape -- see _decoded_blocks). None when nothing is found either way."""
     candidates = [int(m) for m in VOCAB_REV_RE.findall(raw_text)]
     for parsed in _decoded_blocks(tool_response):
         if isinstance(parsed, dict):
@@ -268,7 +264,7 @@ def _envelope_candidates(tool_response):
 
 def _is_failure_envelope(payload):
     """Every refusal the server can answer a write with is `errResult({error: "<code>", ...})`
-    (mcp-server.ts) -- a STRING `error`, which is the ONE field they all share: `rev_conflict`,
+    -- a STRING `error`, which is the ONE field they all share: `rev_conflict`,
     `base_rev_required`, `edit_no_match`, `patch_conflict`, `validation_failed`, `not_found`,
     `slug_taken`, `forbidden`, `internal`. `ok: false` is the repository layer's own internal
     spelling and `isError` the MCP transport's, both accepted so a shape that surfaces either one
@@ -297,10 +293,10 @@ def _written_slug(payload):
 
 def _is_success_envelope(payload):
     """POSITIVE evidence that a write landed. Every successful write answers with the item's
-    `slug` (repository.ts::PublishSuccess, and publish_topic's own `{slug, state, degree, landed_in}`), and
-    the publish/patch/append tails add a numeric `rev`. `rev` is therefore required to be numeric
-    only WHEN PRESENT -- publish_topic mints a topic with no revision number at all -- while the
-    slug is unconditional: with no slug there is nothing to say was written, and the whole point
+    `slug` (a publish's or a patch's, and publish_topic's own `{slug, state, degree, landed_in}`),
+    and the publish/patch/append tails add a numeric `rev`. `rev` is therefore required to be
+    numeric only WHEN PRESENT -- publish_topic mints a topic with no revision number at all -- while
+    the slug is unconditional: with no slug there is nothing to say was written, and the whole point
     of reading success positively is that "no failure marker found" is not evidence of one."""
     if _written_slug(payload) is None:
         return False
@@ -311,9 +307,9 @@ def _is_success_envelope(payload):
 
 
 def _is_batch_envelope(payload):
-    """`batch_write`'s answer: `{results: [...], succeeded: N, failed: M}` (mcp-server.ts). The two
-    counters are required alongside the list so an ordinary payload that merely has a `results` key
-    -- a `search` response, say -- is never read as one."""
+    """`batch_write`'s answer: `{results: [...], succeeded: N, failed: M}`. The two counters are
+    required alongside the list so an ordinary payload that merely has a `results` key -- a `search`
+    response, say -- is never read as one."""
     return (
         isinstance(payload.get("results"), list)
         and _is_int(payload.get("succeeded"))
@@ -388,12 +384,12 @@ def _publish_outcome(tool_response):
     anywhere in the response wins outright: an envelope that is BOTH (a decoded error block plus
     a slug-bearing sibling) is a failure, since the failure is the specific claim.
 
-    A no-op does NOT count. The server reports a write whose content already matched the head as
-    an ordinary success envelope carrying `unchanged: true` (repository.ts's `noop` plan) --
-    nothing was stored, so the session contributed nothing to the KB, and the ledger checkpoint
-    this feeds would prune activity no write covers. Counting it would also hand an agent a way to
-    buy that silence by re-sending an old body verbatim. The envelope's `vocab_rev` is still
-    harvested; only the publish counter, the publish timestamps and the checkpoint abstain."""
+    A no-op does NOT count. The server reports a write whose content already matched the head as an
+    ordinary success envelope carrying `unchanged: true` -- nothing was stored, so the session
+    contributed nothing to the KB, and the ledger checkpoint this feeds would prune activity no
+    write covers. Counting it would also hand an agent a way to buy that silence by re-sending an
+    old body verbatim. The envelope's `vocab_rev` is still harvested; only the publish counter, the
+    publish timestamps and the checkpoint abstain."""
     success = None
     for payload in _envelope_candidates(tool_response):
         if _is_failure_envelope(payload):
@@ -425,12 +421,12 @@ def _topics_from(obj):
 
 def _nested_resource_payload(parsed):
     """The resource document inside a `read_resource` TOOL response. That tool answers
-    `jsonResult({uri, mimeType, text})` (mcp-server.ts), so the vocabulary is JSON-encoded TWICE:
-    once as the resource's own `text`, and again as the content block's `text`. A reader that
-    decodes one level lands on `{"uri": ..., "mimeType": ..., "text": "{\\"topics\\": [...]}"}`
-    and finds no `topics` key at all -- which is why the vocab cache silently stopped filling the
-    moment subagents started reading the vocabulary through the tool instead of through
-    `ReadMcpResourceTool` (whose `contents[].text` IS the document, one level shallower).
+    `jsonResult({uri, mimeType, text})`, so the vocabulary is JSON-encoded TWICE: once as the
+    resource's own `text`, and again as the content block's `text`. A reader that decodes one level
+    lands on `{"uri": ..., "mimeType": ..., "text": "{\\"topics\\": [...]}"}` and finds no `topics`
+    key at all -- which is why the vocab cache silently stopped filling the moment subagents started
+    reading the vocabulary through the tool instead of through `ReadMcpResourceTool` (whose
+    `contents[].text` IS the document, one level shallower).
     None when this block isn't that shape, or its inner text isn't JSON."""
     if not isinstance(parsed, dict):
         return None
@@ -528,6 +524,44 @@ def _tombstoned_topics(vocab, live):
     return entries
 
 
+def _landing(result):
+    """The label of the KB one operation of a batch landed in, None for one that did not land."""
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return None
+    return result["landed_in"] if isinstance(result.get("landed_in"), str) else None
+
+
+def _counted_kb(tool_name, tool_input, tool_response, is_vocab_read, vocab):
+    """The label of the KB whose counter an answer's `vocab_rev` is: "" for the connection's default,
+    None when the call does not tell.
+
+    A write is counted where it landed (`landed_in`), a vocabulary read where the document says it
+    is from, any other read where its `kb` says. A batch has one counter, so it is counted only when
+    all of it landed in one KB or none of it did. Otherwise the answer does not say whose counter it
+    is: a server gives that of the first KB it wrote to, and the local node, which splits a batch by
+    server, that of a KB of its own. The next read or single write brings the right number.
+    The `kb` an ITEM comes back with decides nothing: a `get` without `kb` can find one in another
+    KB and still carries the default's counter. Nor does the `kb` of a format doc or of whoami,
+    which the server ignores, or an address (`owner@server/kb`), which may name a KB on another
+    server and is then answered with the default's counter here."""
+    if vocab is not None and state_mod.kb_key(vocab.get("kb")):
+        return vocab["kb"]
+    if kb_tool.kb_tool_name(tool_name) == "read_resource" and not is_vocab_read:
+        return ""
+    for payload in _envelope_candidates(tool_response):
+        if _is_batch_envelope(payload):
+            landings = set(_landing(result) for result in payload["results"])
+            if len(landings) > 1:
+                return None
+            payload = {"landed_in": landings.pop()} if landings else {}
+        if isinstance(payload.get("landed_in"), str):
+            return payload["landed_in"]
+    named = tool_input.get("kb")
+    if not isinstance(named, str):
+        return ""
+    return None if "@" in named else named
+
+
 def harvest(raw_text, payload):
     """Pure computation over the parsed envelope -> an effect dict describing what to write, or
     None if the guard fails or there is nothing worth harvesting. Never touches the state file."""
@@ -543,13 +577,14 @@ def harvest(raw_text, payload):
         return None
 
     is_vocab_read = _is_vocab_read(tool_name, tool_input)
+    vocab = _vocab_payload(tool_response) if is_vocab_read else None
+    kb = _counted_kb(tool_name, tool_input, tool_response, is_vocab_read, vocab)
     server_updates = {}
-    session_vocab_rev = None
+    kb_updates = {}
 
-    vocab_rev = _max_vocab_rev(raw_text, tool_response)
+    vocab_rev = _max_vocab_rev(raw_text, tool_response) if kb is not None else None
     if vocab_rev is not None:
-        server_updates["vocabRev"] = vocab_rev
-        session_vocab_rev = vocab_rev
+        kb_updates["vocabRev"] = vocab_rev
 
     # The server advertises the current plugin version on every success envelope; cache it so the
     # NEXT session's SessionStart can compare without a network call (see plugin_update.py).
@@ -557,20 +592,18 @@ def harvest(raw_text, payload):
     if plugin_latest is not None:
         server_updates["pluginLatest"] = plugin_latest
 
-    if is_vocab_read:
-        vocab = _vocab_payload(tool_response)
-        topics = _topics_from(vocab)
-        if topics is not None:
-            # Cached beside the topics, from the same read, and overwritten (never merged) each
-            # time: the most recent observation is the truth.
-            server_updates["defaultKb"] = _normalize_default_kb(vocab.get("default_kb"))
-            normalized = _normalize_topics(topics)
+    if vocab is not None:
+        # Cached beside the topics, from the same read, and overwritten (never merged) each
+        # time: the most recent observation is the truth.
+        server_updates["defaultKb"] = _normalize_default_kb(vocab.get("default_kb"))
+        if kb is not None:
+            normalized = _normalize_topics(_topics_from(vocab))
             tombstoned = _tombstoned_topics(vocab, normalized)
-            server_updates["topics"] = (normalized + tombstoned)[:MAX_TOPICS]
-            server_updates["vocabFetchedAt"] = state_mod.now_iso()
+            kb_updates["topics"] = (normalized + tombstoned)[:MAX_TOPICS]
+            kb_updates["vocabFetchedAt"] = state_mod.now_iso()
             # A retracted topic is not a stub waiting for a description, so the tombstoned entries
             # stay out of this list even though they are cached with an empty one.
-            server_updates["undescribedTopics"] = [
+            kb_updates["undescribedTopics"] = [
                 t["slug"] for t in normalized if not t["description"]
             ]
 
@@ -594,14 +627,16 @@ def harvest(raw_text, payload):
                 server_updates["lastAppendAt"] = state_mod.now_iso()
             content_write = _is_content_write(tool_name, tool_input, tool_response)
 
-    if not server_updates and not incr_reads and not incr_publishes:
+    if not server_updates and not kb_updates and not incr_reads and not incr_publishes:
         return None
 
     return {
         "server_key": server_url.server_key(),
         "server_updates": server_updates,
+        "kb": kb,
+        "kb_updates": kb_updates,
         "session_id": sid,
-        "session_vocab_rev": session_vocab_rev,
+        "session_vocab_rev": vocab_rev,
         "incr_reads": incr_reads,
         "incr_publishes": incr_publishes,
         # The ledger checkpoint (apply_effect): `agent_id` rides along only to say WHO wrote --
@@ -625,6 +660,28 @@ def _touch_server(state, key):
         server = {}
         servers[key] = server
     return server
+
+
+def _touch_kb(server, key):
+    """The record of the KB filed under `key` (state.py's kb_record), created when it is new."""
+    if not isinstance(server.get("kbs"), dict):
+        server["kbs"] = {}
+    record = server["kbs"][key] = state_mod.kb_record(server, key)
+    return record
+
+
+def _key_of(server, label):
+    """The key of the KB called `label`, "" being the connection's default."""
+    return state_mod.kb_key(label) or state_mod.default_kb_key(server)
+
+
+def _drop_old_vocabularies(server):
+    """Keep the MAX_VOCABULARIES read last. The counters stay: they cost nothing."""
+    read = [r for r in server["kbs"].values() if isinstance(r, dict) and r.get("vocabFetchedAt")]
+    read.sort(key=lambda record: str(record["vocabFetchedAt"]), reverse=True)
+    for record in read[MAX_VOCABULARIES:]:
+        for field in VOCABULARY_FIELDS:
+            record.pop(field, None)
 
 
 def _touch_session(state, sid):
@@ -661,19 +718,36 @@ def apply_effect(effect):
         state = state_mod.load(path)
 
         server_updates = effect["server_updates"]
-        if server_updates:
+        kb_updates = effect["kb_updates"]
+        kb = None
+        if server_updates or kb_updates:
             server = _touch_server(state, effect["server_key"])
-            if "vocabRev" in server_updates:
-                server["vocabRev"] = max(server_updates["vocabRev"], _as_counter(server.get("vocabRev")))
+            default = state_mod.default_kb_key(server)
             # pluginLatest is overwritten, never max()ed: the most recent observation is the
             # truth (a rolled-back server advertising an older version must stop the nudge).
-            for field in ("topics", "vocabFetchedAt", "undescribedTopics", "lastPublishAt",
-                          "lastPublishSlug", "lastAppendAt", "pluginLatest", "defaultKb"):
+            for field in ("lastPublishAt", "lastPublishSlug", "lastAppendAt", "pluginLatest",
+                          "defaultKb"):
                 if field in server_updates:
                     if server_updates[field] is None:
                         server.pop(field, None)  # an observed ABSENCE clears the cache
                     else:
                         server[field] = server_updates[field]
+            if state_mod.default_kb_key(server) != default:
+                # Another KB is the default than was thought, so calls that named none may have
+                # filed its counter under the old one.
+                state_mod.kb_record(server, default).pop("vocabRev", None)
+            # Before 0.37.0 the server had one of each, whichever KB it was from.
+            for field in VOCABULARY_FIELDS + ("vocabRev",):
+                server.pop(field, None)
+        if kb_updates:
+            kb = _key_of(server, effect["kb"])
+            record = _touch_kb(server, kb)
+            before = _as_counter(record.get("vocabRev"))
+            record.update(kb_updates)
+            if "vocabRev" in kb_updates:
+                record["vocabRev"] = max(kb_updates["vocabRev"], before)
+            if "topics" in kb_updates:
+                _drop_old_vocabularies(server)
 
         if effect["session_vocab_rev"] is not None or effect["incr_reads"] or effect["incr_publishes"]:
             session = _touch_session(state, effect["session_id"])
@@ -682,9 +756,7 @@ def apply_effect(effect):
                 last_seen = last_seen if isinstance(last_seen, dict) else {}
                 bucket = last_seen.get(effect["server_key"])
                 bucket = dict(bucket) if isinstance(bucket, dict) else {}
-                bucket[DEFAULT_KB_SLUG] = max(
-                    effect["session_vocab_rev"], _as_counter(bucket.get(DEFAULT_KB_SLUG))
-                )
+                bucket[kb] = max(effect["session_vocab_rev"], _as_counter(bucket.get(kb)))
                 last_seen[effect["server_key"]] = bucket
                 session["lastSeenVocabRev"] = last_seen
             if effect["incr_reads"]:
@@ -700,51 +772,48 @@ def apply_effect(effect):
     state_mod.with_lock(path, mutate)
 
 
-def _find_mint_warning(node):
-    """Recursively search a parsed JSON value for the organic_topics_minted warning, wherever it
-    nests. Returns a dict describing what was found (see below), or None if it isn't anywhere in
-    `node`. Two shapes are recognized:
+def _find_mint_warnings(node, landed_in=""):
+    """Every organic_topics_minted warning in a parsed JSON value, wherever it nests, in the order
+    the response lists them; [] when it holds none. All of them, not the first: a batch_write
+    answers with one warning per operation that minted, and the follow-up names every new slug.
+    Two shapes are recognized:
       - {"kind": "warning", "note": <str>} -- a LintWarning-shaped object with
         code == "organic_topics_minted" and a string `note` (the real server shape: slugs are
         prose inside the note, e.g. "...live immediately: a, b").
       - {"kind": "member", "value": <any>} -- a dict literally keyed "organic_topics_minted"
         (defensive fallback for a hypothetical structured shape; not what the server emits today).
+    Each carries as `kb` the `landed_in` of the write it came with, "" when that names none.
     Also descends into string values that themselves parse as JSON, since MCP tool responses
     nest a JSON-encoded string inside {"content": [{"type": "text", "text": "<json>"}]}."""
+    found = []
+    children = []
     if isinstance(node, dict):
+        if isinstance(node.get("landed_in"), str):
+            landed_in = node["landed_in"]
         if node.get("code") == MINT_WARNING_CODE and isinstance(node.get("note"), str):
-            return {"kind": "warning", "note": node["note"]}
+            return [{"kind": "warning", "note": node["note"], "kb": landed_in}]
         if MINT_WARNING_CODE in node:
-            return {"kind": "member", "value": node[MINT_WARNING_CODE]}
-        for value in node.values():
-            found = _find_mint_warning(value)
-            if found is not None:
-                return found
-        return None
-    if isinstance(node, list):
-        for item in node:
-            found = _find_mint_warning(item)
-            if found is not None:
-                return found
-        return None
-    if isinstance(node, str):
+            found.append({"kind": "member", "value": node[MINT_WARNING_CODE], "kb": landed_in})
+        children = [value for key, value in node.items() if key != MINT_WARNING_CODE]
+    elif isinstance(node, list):
+        children = node
+    elif isinstance(node, str):
         try:
             parsed = json.loads(node)
         except Exception:
-            return None
+            return []
         if isinstance(parsed, (dict, list)):
-            return _find_mint_warning(parsed)
-        return None
-    return None
+            children = [parsed]
+    for child in children:
+        found.extend(_find_mint_warnings(child, landed_in))
+    return found
 
 
 def _slugs_from_note(note):
-    """The real warning's note is prose ending in "...: slug1, slug2" (see linksWarnings() in
-    src/lib/kb/mcp-server.ts) -- take the text after the last colon, split on commas, and keep
-    only tokens that look like a real kebab-case topic slug (same shape as topicSlugIssue in
-    src/lib/kb/topics.ts, inlined here rather than imported since that module is read-only and
-    hook scripts don't import app TypeScript anyway). A note that doesn't match this shape at all
-    yields no tokens -- never a crash, never a garbage slug."""
+    """The real warning's note is prose ending in "...: slug1, slug2" -- take the text after the
+    last colon, split on commas, and keep only tokens that look like a real kebab-case topic slug
+    (the shape the server accepts). A note that doesn't match this shape at all yields no tokens --
+    never a crash, never a garbage slug."""
     tail = note.rsplit(":", 1)[-1]
     tokens = [tok.strip() for tok in tail.split(",")]
     return [tok for tok in tokens if MINT_SLUG_TOKEN_RE.match(tok)]
@@ -779,30 +848,26 @@ def _slugs_from_member_value(node):
 
 
 def _extract_minted_slugs(raw_text, tool_response):
-    """Defensive end-to-end extraction: a cheap substring gate on the raw stdin text (matches the
-    spec: "when the raw envelope text contains organic_topics_minted"), then a structured search
-    scoped to tool_response only -- never tool_input, mirroring _envelope_candidates' scoping
-    rationale so prose in a request body can't forge a mint warning. Any parse failure anywhere,
-    or a shape that doesn't resolve to anything, yields an empty list -- never an exception."""
+    """Defensive end-to-end extraction: a cheap substring gate on the raw stdin text (does it say
+    organic_topics_minted at all?), then a structured search scoped to tool_response only -- never
+    tool_input, mirroring _envelope_candidates' scoping rationale so prose in a request body can't
+    forge a mint warning. Answers {slug: the label of the KB it was minted in, "" for the default},
+    in response order. Any parse failure anywhere, or a shape that doesn't resolve to anything,
+    yields an empty dict -- never an exception."""
     if MINT_WARNING_CODE not in raw_text:
-        return []
+        return {}
+    minted = {}
     try:
-        found = _find_mint_warning(tool_response)
-        if found is None:
-            return []
-        if found["kind"] == "warning":
-            slugs = _slugs_from_note(found["note"])
-        else:
-            slugs = _slugs_from_member_value(found["value"])
+        for found in _find_mint_warnings(tool_response):
+            if found["kind"] == "warning":
+                slugs = _slugs_from_note(found["note"])
+            else:
+                slugs = _slugs_from_member_value(found["value"])
+            for slug in slugs:
+                minted.setdefault(slug, found["kb"])
     except Exception:
-        return []
-    seen = set()
-    ordered = []
-    for slug in slugs:
-        if slug not in seen:
-            seen.add(slug)
-            ordered.append(slug)
-    return ordered
+        return {}
+    return minted
 
 
 def _mint_message(slugs):
@@ -825,11 +890,12 @@ def _mint_message(slugs):
     )
 
 
-def _apply_mint_followup(server_key, sid, slugs):
-    """One locked read-modify-write: for every slug not already in this session's mintPrompted,
-    add it there and to the server's undescribedTopics. Returns just the newly-prompted slugs
-    (order preserved) so the caller can build a message naming only what's new -- an empty list
-    when every extracted slug was already prompted this session, meaning stay silent."""
+def _apply_mint_followup(server_key, sid, minted):
+    """One locked read-modify-write: for every slug of `minted` (see _extract_minted_slugs) not
+    already in this session's mintPrompted, add it there and to the undescribedTopics of the KB it
+    was minted in. Returns just the newly-prompted slugs (order preserved) so the caller can build a
+    message naming only what's new -- an empty list when every extracted slug was already prompted
+    this session, meaning stay silent."""
     path = state_mod.state_path()
     fresh_slugs = []
 
@@ -839,7 +905,7 @@ def _apply_mint_followup(server_key, sid, slugs):
         prompted = session.get("mintPrompted")
         prompted = prompted if isinstance(prompted, list) else []
         prompted_set = set(s for s in prompted if isinstance(s, str))
-        fresh = [s for s in slugs if s not in prompted_set]
+        fresh = [s for s in minted if s not in prompted_set]
         if not fresh:
             return
 
@@ -847,14 +913,12 @@ def _apply_mint_followup(server_key, sid, slugs):
         session["updatedAt"] = state_mod.now_iso()
 
         server = _touch_server(state, server_key)
-        undescribed = server.get("undescribedTopics")
-        undescribed = list(undescribed) if isinstance(undescribed, list) else []
-        undescribed_set = set(s for s in undescribed if isinstance(s, str))
         for slug in fresh:
-            if slug not in undescribed_set:
-                undescribed.append(slug)
-                undescribed_set.add(slug)
-        server["undescribedTopics"] = undescribed
+            record = _touch_kb(server, _key_of(server, minted[slug]))
+            undescribed = record.get("undescribedTopics")
+            undescribed = undescribed if isinstance(undescribed, list) else []
+            if slug not in undescribed:
+                record["undescribedTopics"] = undescribed + [slug]
 
         state_mod.save(path, state_mod.finalize(state))
         fresh_slugs.extend(fresh)
@@ -869,7 +933,7 @@ def mint_followup(raw_text, payload):
     hasn't been prompted about yet, record it and return one PostToolUse additionalContext string
     naming every new slug. Returns None when there is nothing new to prompt -- including: not a
     gitian call, no session id, no warning present, a parse failure, or every extracted slug
-    already being in mintPrompted (silent, per spec)."""
+    already being in mintPrompted."""
     tool_name = payload.get("tool_name")
     tool_input = payload.get("tool_input")
     tool_input = tool_input if isinstance(tool_input, dict) else {}
@@ -879,17 +943,17 @@ def mint_followup(raw_text, payload):
         return None
     if not isinstance(sid, str) or not sid:
         return None
-    # `organic_topics_minted` is a WRITE warning. _find_mint_warning recurses into JSON-parsable
+    # `organic_topics_minted` is a WRITE warning. _find_mint_warnings recurses into JSON-parsable
     # strings, so without this gate a `get` whose body QUOTES such a warning would emit the
     # follow-up and write the quoted slug into undescribedTopics.
     if not _is_publish_call(tool_name):
         return None
 
-    slugs = _extract_minted_slugs(raw_text, payload.get("tool_response"))
-    if not slugs:
+    minted = _extract_minted_slugs(raw_text, payload.get("tool_response"))
+    if not minted:
         return None
 
-    fresh = _apply_mint_followup(server_url.server_key(), sid, slugs)
+    fresh = _apply_mint_followup(server_url.server_key(), sid, minted)
     if not fresh:
         return None
     return _mint_message(fresh)

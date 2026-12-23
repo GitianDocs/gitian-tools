@@ -1,9 +1,7 @@
 # gitian KB authoring discipline
 
 This is the full discipline for **writing** to the gitian Knowledge Base: picking a primitive,
-publishing a full manifest, revising an item safely, and the shape a body takes. It used to be the
-body of `SKILL.md`; it moved here when writing moved to the `kb-scribe` subagent. Nothing was
-dropped in the move.
+publishing a full manifest, revising an item safely, and the shape a body takes.
 
 **Who reads this file.** `kb-scribe` (it carries the core rules in its own prompt and reads this
 for the long tail), and any agent that must publish inline because it cannot dispatch a subagent —
@@ -123,8 +121,7 @@ returns exactly what the resource read returns. A subagent has no resource-read 
 this is the scribe's and the librarian's only path to the vocab and the format docs.
 
 `search` before inventing a new slug. The same subject may already have an item under a name you
-didn't guess — re-publish the *same* slug to update it (appends a revision); only mint a new slug
-for a genuinely new subject.
+didn't guess — revise that one; only mint a new slug for a genuinely new subject.
 
 ## Schema authority
 
@@ -170,7 +167,25 @@ union-based and concurrent appends both land.
   stripped — `head`, `frontmatter_changed` and `body_diff` all `null`, with
   `omitted_reason: "read_requires_entitlement"` — while `head_rev` survives so you can still
   proceed. Re-reading is no help here: a `get` on that item is refused for the same reason. Say
-  plainly that the other revision isn't visible rather than guessing at it.
+  plainly that the other revision isn't visible rather than guessing at it. Other refusals over
+  such a doc keep their code and their remedy and leave out what they measured there, with the same
+  `omitted_reason`: `body_shrank` and `edit_ambiguous` come without counts, and `facet_too_large` on
+  a patch or an append names only fields you sent, without sizes.
+
+### Sending a write again: `idempotency_key`
+
+A write whose answer never came (a dropped connection, a timeout, an `internal` error) may have
+landed. So give every item write its own `idempotency_key`, a fresh UUID (`uuidgen`). The same
+arguments sent again with the same key answer `replayed: true` if the first had landed, and nothing
+is written twice, whatever `base_rev` says by then.
+
+- Every write of an item takes one, a `batch_write` inside each operation's `args`; the topic and
+  category writes take none, as landing twice changes nothing. A key that landed another write is
+  refused (`idempotency_key_reused`).
+- An append you may repeat names its `date`: without one, after midnight UTC it is the next day's.
+- Sent without a key? `get` the item, and send the write again only if it did not land. An `internal`
+  error's `message` says which case you are in. A server too old for the key refuses it
+  (`validation_failed`) and has written nothing: send the write without it.
 
 ### Patch, don't re-publish
 
@@ -183,17 +198,18 @@ truncated. Use the patch tools instead.
   server keeps the existing body byte-identical unless you send `body_edits` or `body_append`. Use
   them for status flips, adding `commits`, updating `next_steps`, correcting `files` — every
   revision that isn't a rewrite.
-- **`body_edits`** is how a patch changes text *inside* the body, with the exact-string semantics
-  of an editor: an array (1–50) of `{ old_string, new_string, replace_all? }`, applied in order
-  against the head body, each edit seeing the previous edit's output. Without `replace_all`,
-  `old_string` must match **exactly once**; with it, at least once. The patch is **atomic** — a
-  miss rejects the whole call, `edit_no_match` or `edit_ambiguous` naming the failing `edit_index`,
-  and nothing is written and no revision is created. `old_string === new_string` is
-  `validation_failed`. The response adds `edits_applied` (the number of edits, not of
-  replacements). Ticking a task in a 40,000-character plan is two dozen characters over the wire,
-  and truncation is not expressible: deleting text requires quoting it, which is why `body_edits`
-  is exempt from the shrink *reject* tier (the `body_shrank` advisory still fires).
-  Quote enough surrounding text to be unique, and prefer several small edits over one large one.
+- **`body_edits`** is how a patch changes text *inside* the body, with the exact-string semantics of
+  an editor: an array (1–50) of `{ old_string, new_string, replace_all? }`, applied in order against
+  the head body, each edit seeing the previous edit's output. Without `replace_all`, `old_string`
+  must match **exactly once**; with it, at least once. The patch is **atomic** — a miss rejects the
+  whole call, `edit_no_match` or `edit_ambiguous` naming the failing `edit_index`, and nothing is
+  written and no revision is created. `old_string === new_string` is `validation_failed`, and so is
+  a body past 524,288 characters between two edits or 262,144 at the end. The response adds
+  `edits_applied` (the number of edits, not of replacements). Ticking a task in a 40,000-character
+  plan is two dozen characters over the wire, and truncation is not expressible: deleting text
+  requires quoting it, which is why `body_edits` is exempt from the shrink *reject* tier (the
+  `body_shrank` advisory still fires). Quote enough surrounding text to be unique, and prefer
+  several small edits over one large one.
 - **`body_append`** only ever grows the body (blank-line separated), and applies *after* any
   `body_edits` in the same call. An implementation recap appended to a landed doc is exactly this.
 - **Need a list's current contents first?** Replace-wholesale means appending to `related` or
@@ -202,7 +218,8 @@ truncated. Use the patch tools instead.
 - **Entries have no patch tool** — `append_entry` already is one. Omit its `section` to revise
   only frontmatter and leave the body untouched.
 - **Patch never creates.** An unknown or tombstoned slug returns `not_found`; use `publish_*` to
-  mint or to resurrect.
+  mint or to resurrect, unless the message names an item (what the slug was merged or moved into, or
+  a live one of that name in another KB): read that one first, then patch it with its `kb`.
 - Warnings still apply, computed against the *merged* manifest — patching `status` to `landed`
   with no commits still raises `landed_without_commits`.
 
@@ -213,7 +230,8 @@ like a deliberate edit, and it has already destroyed a doc once.
 
 Every write returns `body_length` and `body_hash` (sha256 of the body alone, so frontmatter edits
 never move it). Quote those to confirm a write landed intact — never assert a byte count or an
-"identical" claim you didn't actually compute.
+"identical" claim you didn't actually compute. Only an unchanged patch or append on a doc you may
+not read leaves them out, and says so in `omitted_reason`.
 
 ## Publishing rules
 
@@ -243,7 +261,8 @@ never move it). Quote those to confirm a write landed intact — never assert a 
   For a fact you will later FILTER or COUNT by — a case's risk, efficacy, hours to resolve,
   satisfaction, a source permalink — use `fields` on a memory or doc (not an entry): a flat map of
   up to 24 snake_case keys (`^[a-z][a-z0-9_]{0,39}$`) to a string (<=200 chars), a finite number or
-  a boolean. Never null, never nested; a value you do not have is simply absent. `tags` stay the
+  a boolean. A number past 2^53, such as a long id, goes in as a string: the server refuses it as a
+  number. Never null, never nested; a value you do not have is simply absent. `tags` stay the
   place for open-ended labels (never `risk-high` — that is `fields: {risk: "high"}`), `type` for
   the primitive's own classification. A patch's `fields` REPLACES the whole map (omit it to leave
   the map alone; send `{}` to clear it), so re-send every key you want kept. Read them back with
@@ -256,8 +275,10 @@ never move it). Quote those to confirm a write landed intact — never assert a 
 - **Every successful write answers `landed_in`** — the label of the KB the item is actually in
   (`home`, `<org>/team`, `login/kb-slug`). Read it on every write and report it; never assume the
   write landed in the KB you aimed at. When it isn't the KB you meant, say so — a landing is never
-  fixed by republishing the same body into another KB.
-- `warnings` on a successful publish are advice to act on, not blockers. Twenty-nine codes:
+  fixed by republishing the same body into another KB, which leaves two live copies. A doc or entry
+  is **moved** (`move_item`), and later writes to it pass its new `kb`. A memory cannot move: publish
+  it there, check that it landed, then retract the copy here.
+- `warnings` on a successful publish are advice to act on, not blockers. Thirty codes:
   - `no_tags` — no tags supplied; add 1-3 to aid retrieval
   - `no_project` — `project` is null; derive it from context or confirm this isn't project-bound
   - `no_repo` — `repo` is null on a doc or entry; derive it from `git remote get-url origin` (the
@@ -271,28 +292,29 @@ never move it). Quote those to confirm a write landed intact — never assert a 
   - `plan_without_files` — an active plan with a `repo` but empty `files`; declare the paths the plan will touch (trailing `/` = subtree) so parallel agents can detect contention
   - `organic_topics_minted` — a `topics`/`mentions` slug wasn't a live topic yet; it auto-minted as an undescribed stub and is already live in relatedness — informational, not a problem to fix, but worth a glance: confirm it names a genuine new concept rather than a typo of an existing slug
   - `tombstoned_topics` — a `topics`/`mentions` slug names a topic a human tombstoned (vetoed); the link is stored but excluded from relatedness until it's deliberately re-minted via `publish_topic`
-  - `unminted_mentions` — this KB's admin has switched **Mentions mint topics** off, and a `mentions` slug on this write has no live topic behind it, so it was neither minted nor linked (it stays in the stored frontmatter). Nothing is broken: `publish_topic` the slug if it names a real concept and re-publish to link it, put it under `topics` if the item is genuinely about it (`topics` always mint), or leave it. `topics` slugs are never withheld
+  - `unminted_mentions` — this KB's admin has switched **Mentions mint topics** off, and a `mentions` slug on this write has no live topic behind it, so it was neither minted nor linked (it stays in the stored frontmatter). Nothing is broken: `publish_topic` the slug if it names a real concept and make the call the note names to link it, put it under `topics` if the item is genuinely about it (`topics` always mint), or leave it. `topics` slugs are never withheld
   - `unknown_category` — `category` isn't a live category slug; stored but inert until it's minted (`publish_category`, or the `/kb` UI) or fixed
-  - `links_update_failed` — the topic/item-link index itself failed to write (distinct from an unknown slug); re-publish (even unchanged) to repair
-  - `intents_update_failed` — the file-intents index failed to write; re-publish (even unchanged) to repair
-  - `code_refs_update_failed` — the server could not update its index of code references for this item; the write itself succeeded; re-publish (even unchanged) to repair
+  - `links_update_failed` — the write landed, its topic/item-link index did not (distinct from an unknown slug). Repair it with the call its note names, never by sending the write again: an append would add its section twice
+  - `intents_update_failed` — the write landed, the file-intents index did not; repair it the same way
+  - `code_refs_update_failed` — the write landed, the index of its code references did not; repair it the same way
   - `code_ref_unparseable` — a `[[repo:…]]` reference in the body does not parse; the write succeeded, but the reference is not indexed: fix it to `[[repo:owner/name/path#Symbol]]` form or remove it
-  - `code_refs_dropped` — a `publish_*` revision omitted `code_refs` while the previous revision carried some, so the write removed them (a full publish is a PUT: omitted = removed). The note names how many. If you did not mean to clear them, re-read the item and re-publish with `code_refs` restated, or use `patch_*` for frontmatter-only changes, which leave `code_refs` alone; `code_refs: []` clears them deliberately and does not warn
-  - `pr_refs_update_failed` — the server could not update its index of pull-request references for this item; the write itself succeeded; re-publish (even unchanged) to repair
+  - `code_refs_dropped` — a `publish_*` revision omitted `code_refs` while the previous revision carried some, so the write removed them (a full publish is a PUT: omitted = removed). The note names how many. If you did not mean to clear them, re-read the item and re-publish with `code_refs` restated, or change the other fields with `patch_*` (an entry: `append_entry`), which leaves `code_refs` alone; `code_refs: []` clears them deliberately and does not warn
+  - `pr_refs_update_failed` — the write landed, the index of its pull-request references did not; repair it the same way
   - `pr_ref_unparseable` — a `[[pr:…]]` or `[[mr:…]]` reference in the body does not parse; the write succeeded, but the reference is not indexed and draws as plain text: fix it to `[[pr:owner/name#N]]` form (a GitLab merge request is `[[mr:host/group/project!N]]`) or remove it
-  - `pr_refs_dropped` — a `publish_*` revision omitted `pr_refs` while the previous revision carried some, so the write removed them (a full publish is a PUT: omitted = removed). The note names how many. If you did not mean to clear them, re-read the item and re-publish with `pr_refs` restated, or use `patch_*` for frontmatter-only changes, which leave `pr_refs` alone; `pr_refs: []` clears them deliberately and does not warn
-  - `org_kb_available` — the item stayed in your `home` KB, but its `repo` belongs to a gitian **org whose `team` KB you can publish into**, and nothing was rerouted: either routing is switched off for you, or this primitive never routes (a memory, or an entry the routing didn't claim). Personal-KB items about an org repo are invisible to teammates (see `kb-targeting.md`). If this is team work, re-publish/append it with `kb` set to the `<org>/team` address the note names; if it's genuinely personal, ignore the warning. **An explicit `kb` silences it** — both routing advisories (this one and `slug_exists_in_other_kb`) are about **kb-less** landings only: if you said where the item goes, the server has no better guess to offer
-  - `repo_missing_cannot_route` — a kb-less **and** repo-less `publish_doc`/`publish_entry`/`append_entry` CREATED the item in `home` while you belong to an org the write could have routed to. Nothing routed because there was nothing to route on: routing is computed from `repo` alone — **no `repo`, no routing** — so the landing is `home` by default rather than by decision. Report it and let the primary choose the target: `kb` set to the `<org>/team` address, or `repo` as the normalized `owner/name` so routing can do it
-  - `slug_exists_in_other_kb` — a create with no `kb` landed in `home` while that same slug already exists in another KB you can write — usually the org's `team` KB, i.e. the work you meant to revise is over there. Nothing is broken and nothing was overwritten, but you have probably just forked it: report the warning and let the primary decide between revising the existing item (with `kb` + `base_rev`) and keeping the new one
+  - `pr_refs_dropped` — the same for `pr_refs`: a full `publish_*` that omits them removes them
+  - `org_kb_available` — the item stayed in your `home` KB, but its `repo` belongs to a gitian **org whose `team` KB you can publish into**, and nothing was rerouted: either routing is switched off for you, or this primitive never routes (a memory, or an entry the routing didn't claim). Personal-KB items about an org repo are invisible to teammates (see `kb-targeting.md`). If this is team work, make the call the note gives and pass its `kb` on later writes: a `move_item`, or, for a section that joined an entry already in `home`, an `append_entry` to the team's entry, since a move takes the whole entry (a memory: publish it there, then retract it here). If it's genuinely personal, ignore the warning. **An explicit `kb` silences it** — both routing advisories (this one and `slug_exists_in_other_kb`) are about **kb-less** landings only
+  - `repo_missing_cannot_route` — a kb-less **and** repo-less `publish_doc`/`publish_entry`/`append_entry` CREATED the item in `home` while you belong to an org the write could have routed to. Nothing routed because there was nothing to route on: routing is computed from `repo` alone — **no `repo`, no routing**. Report it and let the primary choose: team work is taken there with the call the note gives, never written again, and later writes carry `repo` as the normalized `owner/name` so routing can do it
+  - `slug_exists_in_other_kb` — a create with no `kb` landed in `home` while that same slug already exists in another KB you can write — usually the org's `team` KB, i.e. the work you meant to revise is over there. Nothing is broken and nothing was overwritten, but you have probably just forked it: report the warning and let the primary decide between keeping both and adding what the new one brings to the existing item (with `kb` + `base_rev`), then retracting the new one. An `append_entry` that started a moved entry again carries it too
   - `kb_read_paywalled` — the doc or entry was ROUTED into an org `team` KB you can write but not read, because the org has no live subscription. The write landed and stays readable to you — you wrote it; a `get` on a *teammate's* item there answers `read_requires_entitlement` until the org subscribes. Nothing to fix — the response's `routed_to`/`landed_in` names where it went
-  - `consider_update` — a rev-1 doc mint shares primary topics with an existing active doc; check whether you should be updating that doc instead — see `topics.md`
-  - `no_topics` — `topics` is empty on a doc/memory publish (entries are exempt); link 1-3 existing topics (see `gitian-kb://vocab`) or mint a genuine new concept. A `type: handoff` doc and any item tagged `meta` are exempt (see **The `meta` tag** below)
-  - `doc_without_topics` — a `publish_doc` landed with no `topics`/`mentions` at all and the owner isn't on server-side extraction; apply the topic extraction contract in `topics.md` and re-publish. Same two exemptions as `no_topics`
+  - `consider_update` — a rev-1 doc mint shares primary topics with an existing active doc; check whether you should be updating that doc instead — see `topics.md`. On an `append_entry`: it started again an entry that had been merged into the item the note names
+  - `no_topics` — `topics` is empty on a doc/memory publish (entries are exempt); link 1-3 existing topics (see `gitian-kb://vocab`) or mint a genuine new concept (a scribe: only one its brief named). A `type: handoff` doc and any item tagged `meta` are exempt (see **The `meta` tag** below)
+  - `doc_without_topics` — a `publish_doc` landed with no `topics`/`mentions` at all and the owner isn't on server-side extraction; apply the topic extraction contract in `topics.md` and send the result with `patch_doc { topics }`, never the whole doc again; a scribe whose brief named none reports it instead. Same two exemptions as `no_topics`
   - `project_name_topic` — a `topics`/`mentions` slug just repeats `project` or the repo basename; it adds near-zero relatedness signal (every item in the project/repo would carry it) — link a concept topic instead
   - `undescribed_topics_minted` — the subset of this publish's `organic_topics_minted` slugs whose topic still has no description; describe them now while the context is fresh, all in ONE `publish_topic` call (`topics: [{slug, description}, ...]`)
   - `body_shrank` — the body you sent is more than 10% shorter than the stored one. Treat this as a truncation alarm, not a formality: compare `body_hash` in the response against what you expected, and if you didn't mean to cut the body, re-read the head revision and republish it in full. Past 25% (and more than 2000 characters) the publish is **rejected** outright with a `body_shrank` error instead — acknowledge a deliberate rewrite with `body_replaced: true`, or avoid the whole problem by using `patch_doc`/`patch_memory`, which never send a whole body at all
+  - `table_link_unescaped` — a link with a label in a table row has a bare `|`, which ends the cell there and cuts the link in two (`[[slug|label]]`, a `[[repo:…]]` and a `[[pr:…]]` alike); the write succeeded, but the link is neither indexed nor drawn: write that bar `\|`, as in `[[slug\|label]]`, or drop the label
 - `entry_repo_kept` (`append_entry` only) — the entry kept the repo it is filed under; yours only
-  routed the call. The section landed: nothing to retry. Refiling is the primary's call (a
+  routed the call. A section you sent landed: nothing to retry. Refiling is the primary's call (a
   `publish_entry` with `base_rev`), never a reflex
 - A `retract_item` response carries `referrers` — every live item in that KB still linking to the
   retracted slug, each with its `source` — and, when there are any, a `dangling_referrers` warning
@@ -312,16 +334,11 @@ never move it). Quote those to confirm a write landed intact — never assert a 
   way without the tag: it is a snapshot of a session, whatever the session was about.
 - **Report every `warnings` entry verbatim** — code, path and note as the server phrased it. Don't
   summarize a warning away, don't decide one doesn't matter, and don't silently "handle" one (e.g.
-  re-publishing to retry a `links_update_failed`) unless you were told to.
+  repairing a `links_update_failed`) unless you were told to.
 - On `validation_failed`, fix every listed `issue` and retry — the error's `format_resource` field
   names the exact guide to re-read.
-- On `base_rev_required`, don't re-send the same call: the slug already exists and your write never
-  said which revision it was built on. `get` it (`include_body: false` is enough) and retry with
-  `base_rev` set to the `rev` you read — see **Revising an existing item** above.
-- On `rev_conflict`, re-apply your change on top of the new head — reading `head_rev`,
-  `head.author_login`, `frontmatter_changed` and `body_diff` off the error, re-reading the item when
-  those aren't enough — then retry with `base_rev: <head_rev>`. Never resubmit the same payload with
-  the new number; that silently deletes the revision you collided with.
+- On `base_rev_required` or `rev_conflict`, read and re-apply as under **Revising an existing
+  item** above. Never send the same payload again with a new number.
 - `contention` on a successful `publish_doc` means another active doc declares overlapping `files`
   — read it (`get`), coordinate or narrow scope, and cross-link it in `related`. Contention is
   scanned within the KB you published into: teammates contend with each other because they publish
@@ -342,20 +359,21 @@ never move it). Quote those to confirm a write landed intact — never assert a 
 ## Writing bodies
 
 Bodies are Obsidian-flavored intent documentation — why the thing is the way it is, not a
-transcript. Link related KB items inline with `[[slug]]` wikilinks (they resolve in the UI and add
-a direct, always-1.0 relatedness link between the two items — stronger than any topic overlap),
+transcript. Link related KB items inline with `[[slug]]` wikilinks (they resolve in the UI and add a
+direct, always-1.0 relatedness link between the two items — stronger than any topic overlap),
 structure with headings, and include short code snippets where they say it better than prose. A
-wikilink can also cross KBs: `[[kb-slug/item-slug]]` is resolved relative to the reader (your own
-KB of that name wins; ambiguous across two linked KBs renders as a dangling link rather than a
-guess) and `[[login/kb-slug/item-slug]]` names a linked KB's item exactly — prefer the qualified
-three-segment form when writing about a linked KB's item, for the same reason you pass a qualified
-`kb` back verbatim. Reference code where the knowledge lives: in a repo already instrumented with
-gitian docs (a `.gitian/` config directory, `@gitian` annotations, paired `docs/` files), point at
-those anchors — an annotation id, a doc path — instead of duplicating their content; in any other
-repo, reference files and symbols plainly — as a code reference (see **Referencing code** below).
-**Never add `@gitian` annotations or any gitian markup
-to a codebase that isn't already using the gitian docs system** — publishing to the KB never
-licenses editing code comments; in-code instrumentation is opt-in via the gitian-docs plugin only.
+wikilink can also cross KBs: `[[kb-slug/item-slug]]` is resolved relative to the reader (your own KB
+of that name wins; ambiguous across two linked KBs renders as a dangling link rather than a guess)
+and `[[login/kb-slug/item-slug]]` names another KB's item exactly, `login` being the KB's owner, a
+person or an org — prefer it when writing about another KB's item, for the same reason you pass a
+qualified `kb` back verbatim. In a table a label's bar takes a backslash (`[[item\|label]]`), and a
+link inside code is no link. Reference code where the knowledge lives: in a repo already
+instrumented with gitian docs (a `.gitian/` config directory, `@gitian` annotations, paired `docs/`
+files), point at those anchors — an annotation id, a doc path — instead of duplicating their
+content; in any other repo, reference files and symbols plainly — as a code reference (see
+**Referencing code** below). **Never add `@gitian` annotations or any gitian markup to a codebase
+that isn't already using the gitian docs system** — publishing to the KB never licenses editing code
+comments; in-code instrumentation is opt-in via the gitian-docs plugin only.
 
 Authoring from a transcript: distill, never transcribe. The body is the decisions, the rationale
 and the rejected alternatives — not the conversation that produced them. **Never quote a
@@ -417,11 +435,8 @@ How to write one well:
   file, symbol or annotation still exists, and whether a reader may see the repo at all, is decided
   when the item is READ. A reader without access sees the reference (repo, path, anchor) but not the
   code behind it — write the sentence so it stands without the code in front of the reader.
-- **Three warnings are about this** (full text in the list under **Publishing rules**):
-  `code_ref_unparseable` — a `[[repo:…]]` in the body does not parse (it stays plain text and is not
-  indexed; fix or remove it); `code_refs_update_failed` — the write landed but its code-reference
-  index did not update (re-publish, even unchanged); `code_refs_dropped` — a full `publish_*`
-  omitted `code_refs` the previous revision carried (restate them, or revise with `patch_*`).
+- **Three warnings are about this**, explained under **Publishing rules**: `code_ref_unparseable`,
+  `code_refs_update_failed` and `code_refs_dropped`.
 
 ## Referencing pull requests: `[[pr:…]]` and `pr_refs`
 
@@ -487,11 +502,8 @@ How to write one well:
   hurts; set `repo` so the weaker forms resolve.
 - **Read it back.** `list({ pr: "owner/name#N" })` answers "which items are about this PR" from the
   KB alone; `get` returns `pr_refs` as written, never the PR's state.
-- **Three warnings are about this** (full text in the list under **Publishing rules**):
-  `pr_ref_unparseable` — a `[[pr:…]]`/`[[mr:…]]` in the body does not parse (it stays plain text and
-  is not indexed; fix or remove it); `pr_refs_update_failed` — the write landed but its PR index did
-  not update (re-publish, even unchanged); `pr_refs_dropped` — a full `publish_*` omitted `pr_refs`
-  the previous revision carried (restate them, or revise with `patch_*`).
+- **Three warnings are about this**, explained under **Publishing rules**: `pr_ref_unparseable`,
+  `pr_refs_update_failed` and `pr_refs_dropped`.
 
 ## Terminal-state discipline
 
@@ -519,11 +531,13 @@ off a thread — fold it in. One entry exists per scope per day.
 
 **`append_entry` is the primary journaling verb** — the default way to add to today's entry, every
 time. It's a small, targeted call (`date`/`scope` optional, default today UTC/`work`) that creates
-the entry if none exists yet or appends `section` to the body if one does, union-merging
-`tags`/`topics`/`mentions`/`commits`/`related` along the way, without re-sending the whole body —
-and it's atomic against concurrent writers (two agents appending to the same day's entry both land,
-neither clobbers the other). Reach for `publish_entry` only for a genuine full rewrite of the day's
-entry — correcting or restructuring what's already there — not as the everyday path.
+the entry if none exists yet (that takes `project`, `summary` and `section`) or appends `section` to
+the body if one does, union-merging `tags`/`topics`/`mentions`/`commits`/`related` along the way,
+without re-sending the whole body — and it's atomic against concurrent writers (two agents appending
+to the same day's entry both land, neither clobbers the other). Reach for `publish_entry` only for a
+genuine full rewrite of the day's entry — correcting or restructuring what's already there — not as
+the everyday path. An append answered `not_found` about its entry is told where that one was moved
+or merged: write there.
 
 The bar for "meaningful" is what a teammate would care to hear at standup — a pivot, a diagnosis, a
 settled design all clear it; routine mechanical work (a rename, a re-run, a dependency bump) does
@@ -547,8 +561,8 @@ undistilled context. If none of those has happened, don't publish yet.
 The primary names a **survivor** slug and a **duplicate** slug (both docs, and the ranking is
 theirs). Merge one into the other, mechanically:
 
-1. `get` both. The survivor manifest-only (`include_body: false`) — you need its list fields and
-   its `rev`, not its body. The duplicate WITH its body, because you are about to move that body
+1. `get` both. The survivor manifest-only (`include_body: false`) — you need its fields and its
+   `rev`, not its body. The duplicate WITH its body, because you are about to move that body
    verbatim.
 2. `patch_doc` the survivor with `body_append` = a `## Merged from <slug>` heading naming the
    duplicate, followed by the duplicate's body **copied exactly, byte for byte** — no summarizing,
@@ -556,11 +570,21 @@ theirs). Merge one into the other, mechanically:
    not something to retype at all — stop and hand the merge back, naming the length of the body you
    actually received, and only if you counted it yourself, since `get` returns no `body_length`
    (that comes back on WRITES, not reads).
-3. In that same `patch_doc`, replace the survivor's list fields with the **union** of both
-   manifests' values — `files`, `tags`, `topics`, `mentions`, `related`, `commits`, `next_steps`,
-   `blockers` — built from what the two `get`s actually returned, never from memory, and preserving
-   the survivor's order with the duplicate's new entries appended. Union means nothing is dropped;
-   you are not choosing between values.
+3. In that same `patch_doc`, merge the two manifests, from what the two `get`s actually returned,
+   never from memory:
+   - **Lists** (`files`, `code_refs`, `pr_refs`, `tags`, `topics`, `mentions`, `related`,
+     `related_services`, `commits`, `next_steps`, `blockers`): the **union**, in the survivor's
+     order with the duplicate's new entries appended. The paths in `files` belong to the doc's
+     `repo`: unless both docs name the same one, leave `files` out and report the duplicate's.
+   - **`fields`**: a patch replaces the whole map, so send it merged: every key of both, with the
+     survivor's value where both have one.
+   - **Single values** (`title`, `type`, `status`, `summary`, `project`, `feature`, `repo`,
+     `category`, `branch`, `branch_status`, `worktree`, `worktree_status`, `impl_status`, `started`,
+     `landed`, `pr`): the survivor keeps its own. Besides `title` and `summary`, report each one the
+     duplicate had and the survivor lacks or has differently.
+
+   Send only what the duplicate adds something to. A union the server refuses as too long
+   (`validation_failed`) goes back to the primary: which entries to drop is not yours to choose.
 4. Cross-link both ways: the duplicate's slug goes into the survivor's `related` (part of step 3's
    union), and the survivor's slug goes into the duplicate's `related` via its own `patch_doc`, so
    the tombstone still points at where the content went.
@@ -598,11 +622,12 @@ Each operation goes through the same code as the standalone call, so nothing is 
   `{ index, ok: false, error }` with the standalone call's own error payload — a `rev_conflict`
   keeps its `head_rev` and diff. Read every entry; `succeeded > 0` does not mean the batch is done.
 - **Never resend the whole batch** to fix a failure: the operations that landed would run again, and
-  an `append_entry` appends twice. Retry only the failed indices.
+  an `append_entry` appends twice. Retry only the failed indices, each with the `idempotency_key` it
+  had. A batch whose answer never came is sent again whole, but only if every operation had a key.
 - **Out of scope:** `retract_item`, the topic writes and every read are `unsupported_tool` inside a
-  batch, as is a nested `batch_write`. A retraction stays its own call.
-- One `vocab_rev` rides on the envelope (read after the last operation, for the first successful
-  operation's KB); compare it per KB as usual.
+  batch, as is a nested `batch_write`.
+- The envelope carries one `vocab_rev` at most and does not say whose: compare it only when
+  everything that landed is in one KB, otherwise on your next call to each.
 
 ## The nudge layer
 
@@ -630,7 +655,7 @@ The pieces:
    before further edits touch paths a plan elsewhere may claim. Silent in a delegated session.
 3. **Publish lint** (PreToolUse on the write tools; `batch_write` operation by operation) —
    **never blocks**; one rule, the one the server cannot see: a topic or mention slug within two
-   edits of a cached vocabulary slug ("did you mean"), which the server would mint as a
+   edits of one cached for the KB it goes to ("did you mean"), which the server would mint as a
    near-duplicate. If it was a typo, correct the item with a follow-up revision
    (`patch_doc`/`patch_memory` replace the lists wholesale) and `retract_topic` the stray slug if
    it was minted. Empty topics and a project/repo-name topic are the server's
@@ -664,7 +689,7 @@ The pieces:
 7. **Server warnings** — `no_topics`, `project_name_topic` and `undescribed_topics_minted` (see
    **Publishing rules**) are advisory, never rejections, and the only report of those conditions:
    the lint (3) does not repeat them.
-8. **`/gitian-kb:status`** — inspect the cache any time: per-server vocab revision/age/topic
+8. **`/gitian-kb:status`** — inspect the cache any time: each KB's vocab revision/age/topic
    count/undescribed topics, last publish/append times, the session's counters and fired flags,
    and its ledger (open activity, watched PRs, last write, brief and nudge). Read-only.
 

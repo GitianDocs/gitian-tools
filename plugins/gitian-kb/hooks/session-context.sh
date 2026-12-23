@@ -13,7 +13,7 @@
 #     timeout binary, no python3, no auth, no network, no PR, a merged or closed PR, a slow answer or
 #     any unexpected output all just leave the line out. It tells the agent which PR the work on
 #     this branch belongs to, so a brief can carry `owner/name#N` instead of a guess.
-#   - the two transcript lines ([[kb-scribe-delegation]]): the session JSONL's absolute path and
+#   - the two transcript lines: the session JSONL's absolute path and
 #     the `python3 <plugin>/hooks/transcript_extract.py <path>` command that reduces it to the
 #     conversation. Together they are what a brief hands kb-scribe so the primary never
 #     re-emits a design it already wrote. Both are emitted only when the transcript AND the
@@ -57,7 +57,9 @@
 #     handoff directive above ("fold it into that handoff brief"), and clear names it once -- with
 #     the transcript to brief from -- before the ledger starts over. Each marks the nudge, so the
 #     next checkpoint reports only what is new; nothing open, nothing said. The ledger and the
-#     watch survive the epoch bump above. startup says nothing about it.
+#     watch survive the epoch bump above, and the NEW session id Claude Code gives a cleared
+#     session: session_digest.py takes them over from the session session-end.sh marked. startup
+#     says nothing about it.
 #   - the branch's open PR goes on the session's WATCH, on every non-delegated source: the URL half
 #     of the open-PR line is session_digest.py's optional third argument. A pull request merged
 #     on GitHub, by auto-merge or by a person, leaves no local command for any hook to see; the Stop

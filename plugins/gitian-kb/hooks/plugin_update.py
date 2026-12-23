@@ -4,7 +4,7 @@
 A plugin cannot learn mid-session that it is stale: Claude Code only auto-updates a marketplace
 that has auto-update switched on, and a third-party marketplace (gitian-tools is one) ships with
 it OFF. So the server advertises the current version on every successful tool envelope
-(`plugin_latest`, packages/kb/src/plugin-version.ts) and this module does the comparing:
+(`plugin_latest`) and this module does the comparing:
 
   - harvest.py (PostToolUse) records the advertised version as servers.<key>.pluginLatest and, when
     it is newer than the installed manifest and the call was the PRIMARY's, emits the nudge;
@@ -30,9 +30,8 @@ never "a wrong line every session". A missing file, a missing entry (a --plugin-
 install), or any parse failure is silence.
 
 Comparison is strict semver `MAJOR.MINOR.PATCH`, and the nudge fires ONLY when installed < latest.
-A client AHEAD of the server is normal and silent: the mirror syncs on merge while prod deploys on a
-release tag, so prod routinely advertises an older version than the one installed. Anything that
-does not parse as three integers is silence too.
+A client AHEAD of the server is normal and silent: a new version of the plugin can be out before the
+server that advertises it. Anything that does not parse as three integers is silence too.
 
 Fail-open everywhere: every public function returns None/False rather than raising.
 """

@@ -71,7 +71,12 @@ Flags (each independently fail-open -- an unparsable value is ignored, never fat
 The category sweep (kb-scribe's last step every dispatch -- scribe-playbook.md, "Category sweep"):
   --since-last-sweep   print only the messages strictly AFTER the last committed sweep of this
                        transcript (all of it when there is none), then a last line
-                       `## sweep-through <instant>`; nothing at all when nothing is new.
+                       `## sweep-through <instant>`; nothing at all when nothing is new. A stretch
+                       over --max-chars is printed from its OLDEST message, the other way round
+                       from a plain read, under `[truncated: N later messages omitted]`, and the
+                       instant is that of the last message printed: committing it and sweeping
+                       again continues from there, so no message is marked as read unread. --last
+                       has no meaning here and is ignored.
   --commit-sweep ISO   move this transcript's marker to that instant, never backwards; prints
                        nothing. The scribe runs it only after every sweep write succeeded, and
                        reading never moves the marker, so a failed sweep retries the same stretch.
@@ -393,9 +398,9 @@ def _fit(blocks, max_chars):
     return kept, len(blocks) - len(kept)
 
 
-def render(messages, last=None, since=None, max_chars=DEFAULT_MAX_CHARS, exclusive=False):
+def render(messages, last=None, since=None, max_chars=DEFAULT_MAX_CHARS):
     """The whole reduction, as a pure function of already-parsed messages."""
-    messages = _filter_since(messages, since, exclusive)
+    messages = _filter_since(messages, since)
     if last is not None:
         messages = messages[-last:]
 
@@ -456,10 +461,59 @@ def commit_sweep_marker(path, through):
     state_mod.with_lock(target, mutate)
 
 
-def sweep_through(messages, since):
-    """The newest instant a sweep from `since` covers, or None when nothing is new."""
-    stamps = [m[1] for m in _filter_since(messages, since, exclusive=True) if m[1] is not None]
-    return max(stamps) if stamps else None
+def _placed(messages):
+    """The messages with an instant on every one: a record without its own takes the one before it,
+    which is also where read_messages sorted it. None only ahead of the first timed message."""
+    placed = []
+    instant = None
+    for role, stamp, text in messages:
+        instant = stamp or instant
+        placed.append((role, instant, text))
+    return placed
+
+
+def _runs(messages):
+    """The placed messages in runs of one instant. A sweep stops only between two runs: the marker
+    is an instant and the next sweep starts strictly after it, so a message parted from another of
+    the same instant would never be read."""
+    runs = []
+    for message in messages:
+        before = runs[-1][-1][1] if runs else None
+        if not runs or (before is not None and message[1] > before):
+            runs.append([])
+        runs[-1].append(message)
+    return runs
+
+
+def _fit_oldest(messages, max_chars):
+    """The oldest messages that fit in max_chars, in whole runs. The first run is always kept, so a
+    sweep moves on even past a message that alone exceeds the budget."""
+    runs = _runs(messages)
+    kept = []
+    total = 0
+    for index, run in enumerate(runs):
+        cost = sum(len(_render_block(m)) + len(BLOCK_SEPARATOR) for m in run)
+        reserve = BANNER_RESERVE if index < len(runs) - 1 else 0
+        if kept and total + cost + reserve > max_chars:
+            break
+        total += cost
+        kept.extend(run)
+    return kept
+
+
+def render_sweep(messages, marker, max_chars=DEFAULT_MAX_CHARS):
+    """One sweep's output, or "" when nothing is new since `marker` (None: never swept)."""
+    messages = _filter_since(_placed(messages), marker, exclusive=True)
+    kept = _fit_oldest(messages, max_chars)
+    if not kept or kept[-1][1] is None:
+        return ""
+    parts = [_render_block(m) for m in kept]
+    omitted = len(messages) - len(kept)
+    if omitted > 0:
+        parts.insert(
+            0, "[truncated: %d later message%s omitted]" % (omitted, "" if omitted == 1 else "s")
+        )
+    return "%s\n## sweep-through %s\n" % (BLOCK_SEPARATOR.join(parts), kept[-1][1].isoformat())
 
 
 def main(argv):
@@ -475,18 +529,9 @@ def main(argv):
     except Exception:
         return  # missing file, a directory, an unreadable path -- silent, exit 0
     if sweep:
-        marker = read_sweep_marker(path)
-        through = sweep_through(messages, marker)
-        if through is None:
-            return  # nothing new since the last committed sweep
-        out = render(
-            messages, last=last, since=marker, max_chars=max_chars, exclusive=marker is not None
-        )
-        if out:
-            sys.stdout.write(out)
-            sys.stdout.write("## sweep-through %s\n" % through.isoformat())
-        return
-    out = render(messages, last=last, since=since, max_chars=max_chars)
+        out = render_sweep(messages, read_sweep_marker(path), max_chars)
+    else:
+        out = render(messages, last=last, since=since, max_chars=max_chars)
     if out:
         sys.stdout.write(out)
 

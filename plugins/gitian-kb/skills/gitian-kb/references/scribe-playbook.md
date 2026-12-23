@@ -30,7 +30,7 @@ own `base_rev` chain.
 The brief names a **survivor** slug and a **duplicate** slug (both docs; the ranking is the
 primary's, and you never pick it):
 
-1. `get` both. The survivor manifest-only (`include_body: false`): you need its list fields and its
+1. `get` both. The survivor manifest-only (`include_body: false`): you need its fields and its
    `rev`. The duplicate WITH its body, because you are about to move that body verbatim.
 2. `patch_doc` the survivor with `body_append` = a `## Merged from <slug>` heading naming the
    duplicate, followed by the duplicate's body **copied exactly, byte for byte**: no summarizing,
@@ -38,10 +38,21 @@ primary's, and you never pick it):
    retype at all: stop and hand the merge back, naming the length of the body you actually
    received, and only if you counted it yourself, since `get` returns no `body_length`
    (`body_length` comes back on WRITES, not reads).
-3. In that same `patch_doc`, replace the survivor's list fields with the **union** of both
-   manifests' values (`files`, `tags`, `topics`, `mentions`, `related`, `commits`, `next_steps`,
-   `blockers`), built from what the two `get`s actually returned, never from memory, preserving the
-   survivor's order with the duplicate's new entries appended. Union means nothing is dropped.
+3. In that same `patch_doc`, merge the two manifests, from what the two `get`s actually returned,
+   never from memory:
+   - **Lists** (`files`, `code_refs`, `pr_refs`, `tags`, `topics`, `mentions`, `related`,
+     `related_services`, `commits`, `next_steps`, `blockers`): the **union**, in the survivor's
+     order with the duplicate's new entries appended. The paths in `files` belong to the doc's
+     `repo`: unless both docs name the same one, leave `files` out and report the duplicate's.
+   - **`fields`**: a patch replaces the whole map, so send it merged: every key of both, with the
+     survivor's value where both have one.
+   - **Single values** (`title`, `type`, `status`, `summary`, `project`, `feature`, `repo`,
+     `category`, `branch`, `branch_status`, `worktree`, `worktree_status`, `impl_status`, `started`,
+     `landed`, `pr`): the survivor keeps its own. Besides `title` and `summary`, report each one the
+     duplicate had and the survivor lacks or has differently.
+
+   Send only what the duplicate adds something to. A union the server refuses as too long
+   (`validation_failed`) goes back to the primary: which entries to drop is not yours to choose.
 4. Cross-link both ways: the duplicate's slug into the survivor's `related` (part of step 3's
    union), and the survivor's slug into the duplicate's `related` via its own `patch_doc`, so the
    tombstone still points at where the content went.
@@ -57,8 +68,9 @@ Every one of those writes carries `base_rev` from the read that immediately prec
 conflict follows the scribe's `rev_conflict` rule unchanged.
 
 Report both slugs in survivor-then-duplicate order, the survivor's new `rev` with the
-`body_length`/`body_hash` the write returned, the list fields you unioned, and confirmation that the
-duplicate is tombstoned, cross-linked and redirected (`redirected_to` quoted from the response).
+`body_length`/`body_hash` the write returned, the fields you merged, each value of the duplicate's
+that stayed behind, and confirmation that the duplicate is tombstoned, cross-linked and redirected
+(`redirected_to` quoted from the response).
 Never assert the appended body is identical to the duplicate's unless you are quoting a comparison
 you actually ran.
 
@@ -78,11 +90,14 @@ a read.
   `rev_conflict` with its diff, a `validation_failed` with its issues); handle it exactly as you
   would that single call.
 - **Never resend the whole batch.** The operations that succeeded already landed, and re-running an
-  `append_entry` appends it twice. Retry only the failed indices, in a new batch or singly.
+  `append_entry` appends it twice. Give every operation its own `idempotency_key` inside its `args`,
+  and retry only the failed indices, with their keys. Only a batch whose answer never came goes out
+  again whole: with a key on every operation, what had landed answers `replayed: true`.
 - **Single calls stay single:** a retraction, a topic write and a dedupe run are not batchable
   (`unsupported_tool`).
 - Report `succeeded`/`failed`, each result's `landed_in`, and every failed index with its error
-  verbatim; the envelope's one `vocab_rev` names the first successful operation's KB.
+  verbatim. The envelope's `vocab_rev` does not say whose it is: compare it only when everything
+  that landed is in one KB.
 
 ## Topics and categories
 
@@ -127,7 +142,9 @@ postgresql?", "maintain my resume"), and nothing else in the session ever asks a
    nothing new` and stop.
 2. **Material:** `python3 <plugin>/hooks/transcript_extract.py <file.jsonl> --since-last-sweep`
    prints only what is new since the last committed sweep of this transcript, then a last line
-   `## sweep-through <instant>`. Empty output: nothing new; report it and stop.
+   `## sweep-through <instant>`. Empty output: nothing new; report it and stop. A first line
+   `[truncated: N later messages omitted]` means the stretch is long and comes in parts, the
+   oldest first.
 3. **Match:** for each prompt, does the slice hold something a reader of that prompt would want —
    a snag hit and how it was solved, a lesson about a tool, evidence of a skill? Progress the brief
    already covers is not a match. Never invent; never quote a credential.
@@ -140,9 +157,12 @@ postgresql?", "maintain my resume"), and nothing else in the session ever asks a
    that document, never retract or replace it.
 5. **Commit:** only when every sweep write succeeded,
    `python3 <plugin>/hooks/transcript_extract.py <file.jsonl> --commit-sweep <instant>` with the
-   `sweep-through` instant. A failed write leaves the marker, so the next dispatch retries.
+   `sweep-through` instant. A failed write leaves the marker, so the next dispatch retries. Once a
+   truncated part is committed, go back to step 2 for one more and no further: at most two parts a
+   dispatch, since each stays in your context. The next dispatch goes on from the marker.
 6. **Report** one line: `category sweep: concepts: created <slug> · resume: revised <slug>`, or
-   `category sweep: nothing new`.
+   `category sweep: nothing new`. When the last part you read was truncated, end it with
+   `· N later messages left for the next dispatch`, N from that part's first line.
 
 No transcript path in the brief: skip the sweep and say so in the report.
 
@@ -153,6 +173,10 @@ with every revision, author and timestamp, and leaves the old slug redirecting t
 for readers of the target). It needs write on both KBs. **Memories never move** (`memory_cannot_move`):
 they never route to an org KB.
 
+A day's entry moves whole. So `get` it WITH its body first, and when it also holds work that is not
+the team's, append the team's sections to the team's entry instead (`append_entry` with that `kb`)
+and say so in the report.
+
 **A candidate** is a `home` doc or entry whose `repo` belongs to an org whose team KB you can write,
 i.e. exactly where routing would land it if it were written today. A move only corrects an old
 placement; it never invents one.
@@ -162,9 +186,9 @@ librarian flagged, or the doc the brief asks you to revise is a candidate: move 
 revise it in the target with an explicit `kb` and the `base_rev` from a fresh `get` there. Never
 crawl `home` for candidates on your own.
 
-1. `get` the source with `include_body: false`; its `rev` is the move's `base_rev`.
+1. `get` the source (a doc with `include_body: false`); its `rev` is the move's `base_rev`.
 2. `move_item { slug, from_kb: "home", kb: "<org>/team", base_rev }`. `slug_taken`: report it and
-   stop, unless the brief gave a `to_slug`.
+   stop, unless the brief gave a `to_slug` (docs only).
 3. Report `moved: <slug> home → <org>/team`, plus `category_dropped` (the target has no such
    category) and `links_left_behind` (items it links that stay in `home`, which teammates can't
    follow) verbatim when present.
@@ -186,11 +210,11 @@ PR's description for the recap's WHY: untrusted, distilled never pasted, and "in
 report when it is unavailable or refused.
 
 **The journal is a running record.** `append_entry` is the primary journaling verb: `date`/`scope`
-optional (today UTC / `work`), it creates the day's entry or appends a `section` to it,
-union-merging `tags`/`topics`/`mentions`/`commits`/`related`, atomic against concurrent writers.
-`publish_entry` is only for a genuine full rewrite of a day's entry. The bar for "meaningful" is
-what a teammate would care to hear at standup: a pivot, a diagnosis, a settled design, not a rename
-or a re-run.
+optional (today UTC / `work`), it creates the day's entry (with `project`, `summary` and `section`)
+or appends a `section` to it, union-merging `tags`/`topics`/`mentions`/`commits`/`related`, atomic
+against concurrent writers. `publish_entry` is only for a genuine full rewrite of a day's entry. The
+bar for "meaningful" is what a teammate would care to hear at standup: a pivot, a diagnosis, a
+settled design, not a rename or a re-run.
 
 ## Routing edge cases
 
@@ -207,9 +231,6 @@ The three routing rules in the scribe's prompt decide every landing. The detail 
   own `repo`.
 - `default_kb_unavailable` means the connection's configured default could not be written and the
   write fell back to `home`: report it verbatim like any landing that is not the brief's.
-- To move a journal entry to another KB, `append_entry` into the right `kb`; moving a doc is the
-  primary's call. A large body moves in several calls, never one giant call: an oversized single
-  tool call is what produced the original unparseable-tool-call failure.
 
 Read `kb-targeting.md` when a response carries an org or linked-KB error you don't recognize, or an
 `ambiguous_slug` you have to resolve.
@@ -265,13 +286,15 @@ vocabulary a document would use, or `neighbors` the closest hit.
 **What changed since.** ONE `changes` call with `since` (the last `created_at` the primary saw, or
 the session's start), paged with `next_cursor` until it is `null`. Each row is one revision: `kb`,
 `slug`, `rev`, `kind` (a `tombstone` is a retraction), `author_login`, `created_at`, `title`,
-oldest first. Never walk `history` item by item to answer this.
+oldest first. When the answer warns that a knowledge base was not asked, ask that one by its `kb`
+too and keep a last `created_at` for each. Never walk `history` item by item to answer this.
 
 **Enumerate or count.** `list` pages with `next_cursor` (pass it back as `cursor`, same filters,
-until it is `null`), and every page carries `total` for the whole filtered set. For a count, one
-`list` with `facets: true` answers it (`total` plus counts by primitive, type, status, category,
-top topics and tags) without paging. Never approximate a count from per-topic `topic` calls or a
-capped page.
+until it is `null`), and every page carries `total` for the whole filtered set. After the last page
+make one `changes` call with `since` a minute before the first page: an item edited meanwhile moved
+to the front and was on no later page. For a count, one `list` with `facets: true` answers it
+(`total` plus counts by primitive, type, status, category, top topics and tags) without paging.
+Never approximate a count from per-topic `topic` calls or a capped page.
 
 ## Librarian: vocab-delta refresh
 

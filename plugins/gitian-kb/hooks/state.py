@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """state.py -- shared state substrate for the gitian-kb plugin's nudge layer.
 
-Single JSON file (schema v1) tracking, per MCP server URL, a cached vocab snapshot and
-publish/append timestamps, and per Claude Code session, discipline counters/flags used to
-decide whether a nudge should fire. Every write is a lock-guarded read-modify-write: an
-exclusive fcntl.flock on "<statefile>.lock" wraps load -> mutate -> finalize (normalize shape,
-prune stale sessions) -> atomic tmp-file + os.replace save.
+Single JSON file (schema v1) tracking, per MCP server URL, publish/append timestamps and a cached
+vocab snapshot of each KB on it (`servers.<url>.kbs.<kb_key>`), and per Claude Code session,
+discipline counters/flags used to decide whether a nudge should fire. Every write is a
+lock-guarded read-modify-write: an exclusive fcntl.flock on "<statefile>.lock" wraps load ->
+mutate -> finalize (normalize shape, prune stale sessions) -> atomic tmp-file + os.replace save.
 
 Fail-open contract: this script NEVER raises past main() and NEVER exits non-zero. A missing
 or corrupt state file is treated as empty ({}) and silently rebuilt into a valid v1 file on the
@@ -25,7 +25,7 @@ CLI subcommands (see plugins/gitian-kb/hooks/lib-state.sh for the sh wrappers):
 
 Also importable (sibling hook glue can `import state` directly rather than shelling out):
   state_path, now_iso, deep_merge, load, save, with_lock, ensure_session_shape,
-  default_session, prune_sessions, finalize
+  default_session, prune_sessions, finalize, kb_key, default_kb_key, kb_record
 """
 
 import fcntl
@@ -38,6 +38,8 @@ from datetime import datetime, timedelta, timezone
 SCHEMA_VERSION = 1
 DEFAULT_STATE_PATH = os.path.join("~", ".claude", "gitian-kb", "state.json")
 MAX_SESSION_AGE_DAYS = 7
+# The KB a call with no `kb` goes to, until a vocabulary read has named the connection's default.
+HOME_KB = "home"
 
 _SESSION_DEFAULTS = {
     "epoch": 0,
@@ -45,18 +47,15 @@ _SESSION_DEFAULTS = {
     "gitianReads": 0,
     "edits": 0,
     "publishes": 0,
-    # Multi-KB phase 1 (see [[multi-kb-core-plan]]): keyed sessions.<sid>.lastSeenVocabRev[server
-    # url][kb slug] -> vocab_rev int, not a bare scalar -- a session's notion of "vocab I've seen"
-    # is scoped per (server, kb) now that gitian-kb://vocab serves a caller's TARGET kb rather
-    # than one global vocabulary. Writers with no kb signal (harvest.py, session_digest.py's own
-    # resume/digest pass -- neither has a token to ask which kb a session is bound to) default to
-    # the "home" bucket; see session_digest.py's DEFAULT_KB_SLUG.
+    # Keyed sessions.<sid>.lastSeenVocabRev[server url][kb_key] -> vocab_rev int, like the
+    # `kbs` records it is compared with: each KB counts its own vocabulary, so a session's notion
+    # of "vocab I've seen" is one number for each KB it saw.
     "lastSeenVocabRev": {},
     # Written by no hook since 0.24.0 (the publish lint never denies, so there is no identical
     # retry to recognise); kept so state files from older installs keep one shape.
     "lintHashes": [],
     "mintPrompted": [],
-    # 0.33.0 ([[kb-nudge-checkpoints-plan]]): the activity ledger, the pull requests being polled
+    # 0.33.0: the activity ledger, the pull requests being polled
     # for a merge, and the checkpoint-nudge bookkeeping. Their shape and every rule over them live
     # in ledger.py; this module only guarantees the keys exist.
     "ledger": {},
@@ -199,6 +198,26 @@ def finalize(state):
     state["schemaVersion"] = SCHEMA_VERSION
     prune_sessions(state)
     return state
+
+
+def kb_key(label):
+    """A KB's label (`home`, `acme/team`) as the key its record is filed under, or None when there
+    is none: in lower case, since the server matches an owner's name in any case."""
+    return (label.strip().lower() or None) if isinstance(label, str) else None
+
+
+def default_kb_key(server):
+    """The key of the KB a call with no `kb` goes to, as the last vocabulary read named it."""
+    default = server.get("defaultKb")
+    return (kb_key(default.get("kb")) if isinstance(default, dict) else None) or HOME_KB
+
+
+def kb_record(server, key):
+    """What harvest.py keeps of one KB -- `vocabRev`, and once its vocabulary was read `topics`,
+    `undescribedTopics` and `vocabFetchedAt` -- or {} for a KB this machine has not met."""
+    kbs = server.get("kbs")
+    record = kbs.get(key) if isinstance(kbs, dict) else None
+    return record if isinstance(record, dict) else {}
 
 
 def _touch_session(state, sid):
@@ -376,30 +395,14 @@ def cmd_status(_args):
         lines.append("servers:")
         for url in sorted(servers.keys()):
             server = servers[url] if isinstance(servers[url], dict) else {}
-            topics = server.get("topics")
-            topic_count = len(topics) if isinstance(topics, list) else 0
-            undescribed = server.get("undescribedTopics")
-            undescribed_str = (
-                ", ".join(undescribed) if isinstance(undescribed, list) and undescribed else "none"
-            )
-            vocab_rev = server.get("vocabRev")
             last_publish = server.get("lastPublishAt") or "never"
             last_append = server.get("lastAppendAt") or "never"
             slug = server.get("lastPublishSlug")
             lines.append(
-                "  - %s: vocabRev=%s, fetched %s, topics=%d, undescribed=[%s], "
-                "last publish=%s%s, last append=%s"
-                % (
-                    url,
-                    vocab_rev if vocab_rev is not None else "?",
-                    _humanize_age(server.get("vocabFetchedAt")),
-                    topic_count,
-                    undescribed_str,
-                    last_publish,
-                    (" (%s)" % slug) if slug else "",
-                    last_append,
-                )
+                "  - %s: last publish=%s%s, last append=%s"
+                % (url, last_publish, (" (%s)" % slug) if slug else "", last_append)
             )
+            lines.extend(_kb_status(server))
     else:
         lines.append("servers: none tracked")
 
@@ -425,6 +428,30 @@ def cmd_status(_args):
 
     sys.stdout.write("\n".join(lines))
     sys.stdout.write("\n")
+
+
+def _kb_status(server):
+    """One line for each KB this machine has met on `server`, the default first."""
+    kbs = server.get("kbs")
+    default = default_kb_key(server)
+    out = []
+    for key in sorted(kbs if isinstance(kbs, dict) else {}, key=lambda k: (k != default, k)):
+        record = kb_record(server, key)
+        topics = record.get("topics")
+        undescribed = record.get("undescribedTopics")
+        vocab_rev = record.get("vocabRev")
+        out.append(
+            "      %s%s: vocabRev=%s, fetched %s, topics=%d, undescribed=[%s]"
+            % (
+                key,
+                " (default)" if key == default else "",
+                vocab_rev if vocab_rev is not None else "?",
+                _humanize_age(record.get("vocabFetchedAt")),
+                len(topics) if isinstance(topics, list) else 0,
+                ", ".join(undescribed) if isinstance(undescribed, list) and undescribed else "none",
+            )
+        )
+    return out
 
 
 def _ledger_status(session):

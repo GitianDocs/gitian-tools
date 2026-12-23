@@ -15,7 +15,7 @@ below) and an org KB, whose `login` is the org's (see **Org KBs** below) — and
 to set it: a write with no `kb` lands in the **connection's default KB** — `home`, unless the
 human configured this connection with another (see **The connection's default KB** below) — and a
 bare slug on a single-target read (`get`/`history`) falls through to the rest of your KBs only if
-it isn't found in the default. Pass `kb` explicitly whenever the work belongs to a KB other than
+it isn't live in the default. Pass `kb` explicitly whenever the work belongs to a KB other than
 that default — don't assume a `kb` you passed on one call carries forward to the next; **every call
 is independent, and nothing binds a KB for the rest of a session**. A scribe's brief always states a
 `kb` — a label, or the literal `auto` meaning "route on `repo`" — and `auto` with no `repo` can only
@@ -35,12 +35,12 @@ ever land in the connection's default KB (`home`, unless configured otherwise).
 - **`ambiguous_slug`.** A bare slug (no `kb` given) to `get`/`history` that exists in more than one
   KB you can read — your own, linked, or **your own items in a write-only org KB** (`own-only`, see
   **Org KBs** below; a teammate's slug there is never a candidate, and never counts toward the
-  ambiguity), beyond your default KB, which always wins the tie and never counts as ambiguous —
-  comes back as an `ambiguous_slug` error naming `candidates` (`{ kb, primitive }` pairs, drawn only
-  from KBs the slug actually matched). Retry the *exact same call* with `kb` set to the candidate
-  you mean, copying its `kb` value exactly (a linked candidate's is qualified — see **Linked KBs**
-  below). Never guess which one by picking the first candidate, by title, or by recency — the error
-  exists precisely because that guess is unsafe.
+  ambiguity), beyond your default KB, whose live item always wins the tie (one retracted there gives
+  way to a live one elsewhere) — comes back as an `ambiguous_slug` error naming `candidates`
+  (`{ kb, primitive }` pairs, drawn only from KBs the slug actually matched). Retry the *exact same
+  call* with `kb` set to the candidate you mean, copying its `kb` value exactly (a linked
+  candidate's is qualified — see **Linked KBs** below). Never guess which one by picking the first
+  candidate, by title, or by recency — the error exists precisely because that guess is unsafe.
 - **`reserved_kb_slug`.** Not a tool-call error — creating a KB, custom or org (the `/kb` UI's
   create flow and the org KBs panel at `/settings/org`; there is no MCP tool for either), rejects a
   requested slug that collides with a fixed route (`home`, `memory`, `doc`, `entry`, `graph`,
@@ -108,10 +108,11 @@ your sweeping reads alongside your own — *and yours show up in theirs*. A link
 link invite needs the `admin` role on that KB, the same role needed to send one. If a user asks
 whether to accept, say that plainly — the exposure is the decision. Nothing about writing
 changes either way: `publish_*`, `patch_*`, `append_entry`, `retract_item`, `move_item` (both of
-its KBs), `publish_topic` and `retract_topic` can only ever land in a KB you're a member of. Inviting, accepting, declining,
-and unlinking all happen in the web UI (the `/kb` invites inbox and `/kb/<kb>/settings`) — there
-is **no MCP tool for inviting or linking**, and no tool that lists who is linked to you. Don't
-try to arrange one over MCP; ask the user.
+its KBs), `publish_topic` and `retract_topic` can only ever land in a KB you're a member of.
+Inviting, accepting, declining, unlinking, removing a member and leaving all happen in the web UI
+(the `/kb` invites inbox and `/kb/<kb>/settings`) — there is **no MCP tool for inviting or
+linking**, and no tool that lists who is linked to you. Don't try to arrange one over MCP; ask the
+user.
 
 - **Anything you don't own labels itself qualified.** The split is ownership, not access tier:
   hits from a KB *you own* carry a bare `kb: <slug>`, and every other hit — a linked KB, a KB
@@ -145,8 +146,9 @@ try to arrange one over MCP; ask the user.
 **Every gitian org has one**, slugged `team` — `<org-login>/team` — and it exists from the moment
 gitian first sees the org. It behaves like any other KB you're a member of (swept by default,
 addressed by the same two `kb` forms) with two things that have no analogue elsewhere:
-**membership is derived, never granted** — being in the GitHub org is the whole of it, there is no
-invite to accept and nothing to revoke — and **write and read are separate grants**, below.
+**membership is derived** — it follows the GitHub org, so there is no invite to accept, and someone
+who leaves loses access with their next request, unless they hold a seat, which stays until the
+admin removes it — and **write and read are separate grants**, below.
 
 - **Writing is free; reading a teammate's work is the org's subscription.** Any member of the
   GitHub org can publish into its `team` KB whether or not the org pays for anything. Until the org
@@ -192,10 +194,11 @@ invite to accept and nothing to revoke — and **write and read are separate gra
   `authoring.md`). A `patch_doc` with no `kb` finds the doc in the routed KB that holds it (the
   response says `routed_to`); it is never refused with `slug_taken`, though it still needs its own
   `base_rev`. Only `publish_doc` needs an explicit `kb` to revise a doc that already exists in the
-  team KB.
+  team KB. When the slug is retracted in your default KB and live in another, a patch with no `kb`
+  answers `not_found` and names that KB: read the item there, then patch it with its `kb`.
 - **Two per-member toggles, both the org admin's.** Auto-routing can be turned off for you (then
-  the item stays in `home` and you get an advisory `org_kb_available` warning naming the KB to
-  re-publish into — that warning also fires on the primitives routing never claims, a memory or an
+  the item stays in `home` and you get an advisory `org_kb_available` warning naming the KB to move
+  it to — that warning also fires on the primitives routing never claims, a memory or an
   unrouted entry), and write access itself can be turned off (then you read the KB your seat pays
   for and publish nothing into it). Neither is yours to change; they live in the org's settings on
   the web. **An explicit `kb` silences `org_kb_available`**: both routing advisories are about
@@ -244,22 +247,22 @@ there rather than looking for a tool.
 
 ## Staying in sync mid-session (`vocab_rev`)
 
-Every successful tool response carries `vocab_rev` — a counter scoped to the **target KB** (the
-`kb` a write/single-target read resolves to, or your connection's default KB when omitted) that bumps on
-any vocabulary write to that KB: category CRUD, a topic mint/describe/tombstone/merge, including
-an auto-mint that happened as a side effect of someone else's publish. Track the value you last saw
+A successful tool response carries `vocab_rev` — a counter scoped to the **target KB** (the `kb` a
+write/single-target read resolves to, or your connection's default KB when omitted) that bumps on
+any vocabulary write to that KB: category CRUD, a topic mint/describe/tombstone/merge, including an
+auto-mint that happened as a side effect of someone else's publish. Track the value you last saw
 *per KB* — a `vocab_rev` from a custom KB and one from `home` are different counters and never
-comparable to each other. **If a later call's `vocab_rev` differs from the one you last saw for
-that same KB, re-read `gitian-kb://vocab` before your next publish into it** — the vocabulary
-changed mid-session, and publishing against a stale read risks linking a slug that no longer means
-what you think, minting a near-duplicate of something a teammate (or an earlier call in this same
-session) just minted, or missing a category that now fits. This is cheap: the vocab resource is
-small and the freshness signal rides on calls you're already making — no polling, no extra round
-trip. One catch: `gitian-kb://vocab` is a static URI with no per-read `kb` argument, so a resource
-read always serves your **default** KB — the connection's default, `home` unless configured (the
-payload's own `kb` field says which) — so a session working a non-default `kb` sees that KB's
-`vocab_rev` on every response but has no resource read that reflects it; don't chase that counter
-against `gitian-kb://vocab`, there's nothing yet to re-read it against. (The `read_resource` tool takes a `kb`, so an agent reading the vocab that way
-can target the KB it is writing into.) When the drift is more than "one topic changed" in your
-default KB, dispatch `kb-librarian` for the vocab-delta refresh instead of re-reading and
-re-diffing it yourself.
+comparable to each other. A write that landed may leave it out: that is unknown, not unchanged, so
+compare on the next response that carries it. **If a later call's `vocab_rev` differs from the one
+you last saw for that same KB, re-read `gitian-kb://vocab` before your next publish into it** — the
+vocabulary changed mid-session, and publishing against a stale read risks linking a slug that no
+longer means what you think, minting a near-duplicate of something a teammate (or an earlier call in
+this same session) just minted, or missing a category that now fits. This is cheap: the vocab
+resource is small and the freshness signal rides on calls you're already making — no polling, no
+extra round trip. One catch: `gitian-kb://vocab` is a static URI with no per-read `kb` argument, so
+a resource read always serves your **default** KB — the connection's default, `home` unless
+configured (the payload's own `kb` field says which) — so a session working a non-default `kb` has
+no resource read that reflects that KB's `vocab_rev`; don't chase it against `gitian-kb://vocab`.
+(The `read_resource` tool takes a `kb`, so an agent reading the vocab that way can target the KB it
+is writing into.) When the drift is more than "one topic changed" in your default KB, dispatch
+`kb-librarian` for the vocab-delta refresh instead of re-reading and re-diffing it yourself.

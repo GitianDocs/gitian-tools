@@ -7,7 +7,7 @@ Claude Code's own state is not that kind of work: nothing there owes a KB write 
 plan can claim the path, so counting it made a checkpoint out of a session that only drafted a
 temp file, naming `/tmp (no GitHub remote)`.
 
-Two hooks see edits -- orientation-check.sh (Edit, Write, NotebookEdit) and bash_actions.py (a file
+Two hooks see edits -- orientation_check.py (Edit, Write, NotebookEdit) and bash_actions.py (a file
 changed by a command) -- and until 0.36.0 each kept its own list. The Bash one knew `/tmp`, the
 Edit one knew no scratch space at all, and neither knew macOS, where `/tmp` and `/var` are links
 into `/private` and every tool is handed the RESOLVED spelling (Claude Code's scratchpad is
@@ -28,15 +28,11 @@ merges and releases are events, and events are never filtered by path.
 Pure: the environment (HOME, CLAUDE_CONFIG_DIR, TMPDIR) is all it reads, and the match is lexical
 (`..` is folded, symlinks are not looked at). Never raises.
 
-CLI (for orientation-check.sh, through lib-state.sh's gks_is_ephemeral):
-  python3 ephemeral.py PATH     print "yes" when PATH is ephemeral, nothing otherwise; exit 0
-
 Tests: plugins/gitian-kb/hooks/tests/test_ephemeral.py.
 """
 
 import os
 import posixpath
-import sys
 
 SCRATCH_ROOTS = (
     "/tmp",
@@ -91,12 +87,3 @@ def is_ephemeral(path):
     if path is None:
         return False
     return any(under(path, root) for root in roots())
-
-
-if __name__ == "__main__":
-    try:
-        if len(sys.argv) > 1 and is_ephemeral(sys.argv[1]):
-            sys.stdout.write("yes\n")
-    except Exception:
-        pass  # fail-open: never a traceback, never a non-zero exit
-    sys.exit(0)

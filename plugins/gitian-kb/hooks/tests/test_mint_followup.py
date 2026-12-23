@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""Unit tests for harvest.py's mint-description follow-up (T8).
+"""Unit tests for harvest.py's mint-description follow-up.
 
 Drives harvest.py end to end via `sh harvest.sh` (the same invocation the PostToolUse hook uses),
 with GITIAN_KB_STATE_FILE pointed at a fresh tempdir per test so runs never touch a real
 ~/.claude/gitian-kb/state.json and never interfere with each other. Scoped strictly to the
-organic_topics_minted follow-up added in this task -- T2's harvesting behavior (vocab_rev, reads,
-publishes) is covered by test_harvest.py, which must keep passing unchanged.
+organic_topics_minted follow-up -- the harvesting itself (vocab_rev, reads, publishes) is covered by
+test_harvest.py.
 
-The real server warning (linksWarnings() in src/lib/kb/mcp-server.ts, documented in
-docs/kb-mcp-transport.md) is a LintWarning object nested in the MCP content-block text:
+The real server warning is an object nested in the MCP content-block text:
   {"content": [{"type": "text",
                 "text": "{... , \"warnings\": [{\"code\": \"organic_topics_minted\",
                                                   \"path\": \"topics\",
                                                   \"note\": \"auto-minted as organic, live
                                                              immediately: slug-a, slug-b\"}]}"}]}
 `minted_response()` below builds exactly that shape; a couple of tests also cover the defensive
-fallback (a literal "organic_topics_minted" JSON member) described in the task spec.
+fallback (a literal "organic_topics_minted" JSON member).
 
 Runnable directly: python3 plugins/gitian-kb/hooks/tests/test_mint_followup.py
 """
@@ -124,7 +123,7 @@ class FiresOnNewSlugs(MintFollowupTestCase):
         state = self.dump_state()
         session = state["sessions"]["sess-1"]
         self.assertEqual(sorted(session["mintPrompted"]), ["auth-flow", "billing-edge"])
-        undescribed = state["servers"][SERVER_KEY]["undescribedTopics"]
+        undescribed = state["servers"][SERVER_KEY]["kbs"]["home"]["undescribedTopics"]
         self.assertEqual(sorted(undescribed), ["auth-flow", "billing-edge"])
 
     def test_single_slug_message_is_singular(self):
@@ -138,8 +137,8 @@ class FiresOnNewSlugs(MintFollowupTestCase):
         self.assertIn("topic auth-flow was auto-minted", context)
 
     def test_defensive_fallback_literal_member_list_of_strings(self):
-        # Not the real server shape, but the task spec's generic "organic_topics_minted is a
-        # JSON member" description -- kept as a defensive fallback.
+        # Not the real server shape: "organic_topics_minted" as a JSON member of its own, kept as a
+        # defensive fallback.
         response = {"isError": False, "organic_topics_minted": ["auth-flow", "billing-edge"]}
         proc = self.run_harvest(
             envelope("mcp__plugin_gitian-kb_gitian-kb__publish_doc", tool_response=response)
@@ -241,7 +240,7 @@ class BatchedDescribeRequest(MintFollowupTestCase):
         self.assertNotIn("hubspot", context)
         state = self.dump_state()
         self.assertEqual(state["sessions"]["sess-1"]["mintPrompted"], ["billing"])
-        self.assertEqual(state["servers"][SERVER_KEY]["undescribedTopics"], ["billing"])
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["undescribedTopics"], ["billing"])
 
     def test_a_response_with_only_unminted_mentions_stays_silent(self):
         payload = {
@@ -263,6 +262,37 @@ class BatchedDescribeRequest(MintFollowupTestCase):
         )
         self.assert_silent(proc)
         self.assertEqual(self.dump_state()["sessions"]["sess-1"].get("mintPrompted", []), [])
+
+    def test_every_operation_of_a_batch_is_read_not_only_the_first_that_minted(self):
+        # A batch_write answers with one warning PER OPERATION. Only the first one's topics used to
+        # be named, so an agent following the line left every later stub undescribed.
+        def result(index, *slugs):
+            return {**self.minted_payload(slugs), "index": index, "ok": True, "landed_in": "home"}
+
+        proc = self.run_harvest(
+            envelope(
+                "mcp__plugin_gitian-kb_gitian-kb__batch_write",
+                tool_input={"operations": [{"tool": "publish_doc", "args": {}}] * 4},
+                tool_response=bare_list_response(
+                    {
+                        "results": [
+                            result(0, "retry-policy"),
+                            result(1, "edge-cache", "dns-failover"),
+                            {"index": 2, "ok": False, "error": {"error": "not_found"}},
+                            result(3, "ledger-math", "retry-policy"),
+                        ],
+                        "succeeded": 3,
+                        "failed": 1,
+                        "vocab_rev": 12,
+                    }
+                ),
+            )
+        )
+        context = self.additional_context(proc)
+        minted = ["retry-policy", "edge-cache", "dns-failover", "ledger-math"]
+        # One line, in operation order, each slug once.
+        self.assertIn("topics %s were auto-minted" % ", ".join(minted), context)
+        self.assertEqual(self.dump_state()["sessions"]["sess-1"]["mintPrompted"], minted)
 
     def test_the_batched_publish_topic_answer_itself_is_not_a_mint(self):
         # Describing the stubs must not re-trigger the follow-up it answers.
@@ -292,7 +322,7 @@ class RepeatSuppression(MintFollowupTestCase):
 
         state = self.dump_state()
         self.assertEqual(state["sessions"]["sess-1"]["mintPrompted"], ["auth-flow"])
-        self.assertEqual(state["servers"][SERVER_KEY]["undescribedTopics"], ["auth-flow"])
+        self.assertEqual(state["servers"][SERVER_KEY]["kbs"]["home"]["undescribedTopics"], ["auth-flow"])
 
     def test_new_slug_in_later_envelope_fires_again_naming_only_the_new_one(self):
         first = self.run_harvest(
@@ -367,10 +397,10 @@ class NoWarningIsSilent(MintFollowupTestCase):
         )
         self.assert_silent(proc)
         state = self.dump_state()
-        # The ordinary harvest side effect (T2) still creates the session (publish succeeded) --
+        # The ordinary harvest side effect still creates the session (publish succeeded) --
         # mintPrompted/undescribedTopics simply stay at their empty defaults.
         self.assertEqual(state["sessions"]["sess-1"].get("mintPrompted"), [])
-        self.assertNotIn("undescribedTopics", state["servers"].get(SERVER_KEY, {}))
+        self.assertNotIn("kbs", state["servers"].get(SERVER_KEY, {}))
 
     def test_non_gitian_call_mentioning_the_marker_stays_silent(self):
         proc = self.run_harvest(

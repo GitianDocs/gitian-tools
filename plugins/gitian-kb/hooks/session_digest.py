@@ -5,12 +5,12 @@ Invoked by session-context.sh as `python3 session_digest.py <source> <session_id
 every non-delegated SessionStart. Computes the source-profile-dependent text that isn't part of the
 otherwise-static context session-context.sh already builds:
 
-  - startup: nothing. [[kb-scribe-delegation]] retired the vocab digest that used to go here:
+  - startup: nothing. The vocab digest that used to go here is retired:
     kb-scribe reads the vocabulary itself before it links or mints a topic, so injecting up to 25
     "- slug - description (degree N)" lines into the PRIMARY paid for a read the primary no longer
     makes. The lastSeenVocabRev stamping below is unaffected.
-  - resume: zero, one, or both of -- (a) a line noting the server's vocab revision moved past
-    what this session last saw, pointing at a kb-librarian vocab-delta refresh before the next
+  - resume: zero, one, or both of -- (a) a line noting which KBs' vocab revisions moved past what
+    this session last saw of each, pointing at a kb-librarian vocab-delta refresh before the next
     brief (the librarian, not the primary, is what reads the vocabulary now), and (b) a line
     noting the session record is stale (>STALE_SESSION_HOURS old), as a nudge that the journal
     is a per-day running record and a journal brief now likely starts a new day's entry.
@@ -18,26 +18,26 @@ otherwise-static context session-context.sh already builds:
     activity that no KB write covers: that activity, as `- ...` lines under a source-specific
     head. resume asks for a brief from the list; compact asks to fold it into the handoff brief
     session-context.sh has just directed (this text lands after that directive); clear is the last
-    place the work of a conversation that /clear is about to empty can be named, so it also hands
-    over the transcript to brief from and then starts the ledger over (ledger.reset_for_clear). Each
-    sets nudges.at, so the next checkpoint reports only what is new. Nothing open, nothing said.
+    place the work of the conversation /clear has emptied can be named, so it also hands
+    over the transcript to brief from and then starts the ledger over (ledger.reset_for_clear). That
+    ledger was the cleared session's: this one has a new id and takes the record over first
+    (session_end.take_over). Each sets nudges.at, so the next checkpoint reports only what is new.
+    Nothing open, nothing said.
 
 Every source also puts the branch's open pull request (the optional third argument,
 session-context.sh's `open_pr` URL) on the session's watch, why "branch", so a merge made on GitHub
 long after the last local command is noticed by a later Stop checkpoint.
 
 An unrecognized/missing source is treated like startup. Every source, after computing its text,
-best-effort stamps sessions.<sid>.lastSeenVocabRev[server_key][kb_slug] to the cache's current
-vocabRev (monotonic: never regresses an already-higher value) -- this session has now seen the
-digest/delta, so its notion of "vocab I've seen" should track the cache. Multi-KB phase 1 (see
-[[multi-kb-core-plan]]): lastSeenVocabRev is keyed per (server, kb), not a bare scalar, since
-gitian-kb://vocab now serves a caller's TARGET kb rather than one global vocabulary -- this script
-has no token to ask which kb a session is bound to, so every read/write here defaults to the
-DEFAULT_KB_SLUG ("home") bucket.
+best-effort stamps sessions.<sid>.lastSeenVocabRev[server_key][kb_key] with the cache's current
+vocabRev of that KB -- this session has now seen the digest/delta, so its notion of "vocab I've
+seen" should track the cache. It does so for the connection's default KB and for each KB the
+session already saw. Every KB counts its own vocabulary (state.py's kb_record), so a counter is
+only ever compared with an earlier one of the same KB.
 
 State is read via state.load() unlocked (a point-in-time read for display text needs no lock);
 the vocab stamp goes through state.with_lock(), same read-modify-write shape as state.py's own
-mutating subcommands (see _record_seen_vocab_rev), and everything the ledger pass does -- watch,
+mutating subcommands (see _record_seen_vocab_revs), and everything the ledger pass does -- watch,
 text, nudge mark, /clear reset -- is ONE ledger.mutate_session. The resume lines read the
 unlocked snapshot taken before either write, since every write refreshes the `updatedAt` the
 staleness line measures. The server's state key comes from server_url.py, the module every hook
@@ -71,16 +71,13 @@ from datetime import datetime, timezone
 import ledger as ledger_mod
 import plugin_update
 import server_url
+import session_end
 import state as state_mod
 
 STALE_SESSION_HOURS = 12
 KNOWN_SOURCES = ("startup", "resume", "clear", "compact")
 # The sources whose text is the ledger: a fresh startup has no work to carry over.
 LEDGER_SOURCES = ("resume", "compact", "clear")
-# Multi-KB phase 1 default bucket for lastSeenVocabRev[server_key][...] -- this script has no
-# token, so it can never resolve which kb (if any) a session is bound to; every read/write here
-# lands in "home" until a later task threads real kb targeting through the nudge layer.
-DEFAULT_KB_SLUG = "home"
 
 
 def _parse_iso(value):
@@ -120,34 +117,41 @@ def _escape(text):
     return json.dumps(text)[1:-1]
 
 
-def _last_seen_vocab_rev(session, server_key, kb_slug=DEFAULT_KB_SLUG):
-    """Read sessions.<sid>.lastSeenVocabRev[server_key][kb_slug] -- the nested per-(server, kb)
-    shape (see state.py's _SESSION_DEFAULTS). Missing at any level -- never seen yet, or a legacy
-    bare-scalar value written before this keying existed -- reads as no prior baseline, same as
-    the old bare-None reading it replaces."""
+def _seen_vocab_revs(session, server_key):
+    """Read sessions.<sid>.lastSeenVocabRev[server_key] -- `{kb_key: vocab_rev}` (see state.py's
+    _SESSION_DEFAULTS). Missing at any level -- never seen yet, or a legacy bare-scalar value
+    written before this keying existed -- reads as no prior baseline for any KB."""
     last_seen = session.get("lastSeenVocabRev")
-    if not isinstance(last_seen, dict):
-        return None
-    bucket = last_seen.get(server_key)
-    if not isinstance(bucket, dict):
-        return None
-    return _as_number(bucket.get(kb_slug))
+    bucket = last_seen.get(server_key) if isinstance(last_seen, dict) else None
+    bucket = bucket if isinstance(bucket, dict) else {}
+    return {kb: rev for kb, rev in bucket.items() if _as_number(rev) is not None}
+
+
+def _cached_vocab_revs(server, kbs):
+    """`{kb_key: vocab_rev}` for those of `kbs` whose counter the cache knows."""
+    revs = {kb: _as_number(state_mod.kb_record(server, kb).get("vocabRev")) for kb in kbs}
+    return {kb: rev for kb, rev in revs.items() if rev is not None}
 
 
 def _resume_text(server, session, server_key):
     """Resume-only delta/staleness lines -- zero, one, or both, each independent of the other."""
     lines = []
 
-    cache_rev = _as_number(server.get("vocabRev"))
-    last_seen = _last_seen_vocab_rev(session, server_key)
-    # last_seen is None the first time this session has ever seen a vocab_rev at all -- there is
-    # no prior baseline to say it "moved" from, so stay silent rather than print a confusing
-    # "None -> 5" line.
-    if cache_rev is not None and last_seen is not None and cache_rev > last_seen:
+    # Only the KBs this session has seen a vocab_rev of: for any other there is no prior baseline
+    # to say it "moved" from, so stay silent rather than print a confusing "None -> 5".
+    seen = _seen_vocab_revs(session, server_key)
+    cached = _cached_vocab_revs(server, seen)
+    default = state_mod.default_kb_key(server)
+    moved = [
+        "%svocab_rev %s -> %s"
+        % ("" if kb == default else kb + " ", _fmt_number(seen[kb]), _fmt_number(cached[kb]))
+        for kb in sorted(cached, key=lambda key: (key != default, key))
+        if cached[kb] > seen[kb]
+    ]
+    if moved:
         lines.append(
-            "KB vocabulary moved since you last looked (vocab_rev %s -> %s) -- dispatch "
-            "kb-librarian for a vocab-delta refresh before your next brief."
-            % (_fmt_number(last_seen), _fmt_number(cache_rev))
+            "KB vocabulary moved since you last looked (%s) -- dispatch kb-librarian for a "
+            "vocab-delta refresh before your next brief." % "; ".join(moved)
         )
 
     updated_at = _parse_iso(session.get("updatedAt"))
@@ -165,11 +169,13 @@ def _resume_text(server, session, server_key):
     return "\n".join(lines)
 
 
-def _record_seen_vocab_rev(sid, server_key, cache_rev, kb_slug=DEFAULT_KB_SLUG):
-    """Best-effort: stamp sessions.<sid>.lastSeenVocabRev[server_key][kb_slug] = cache_rev
-    (monotonic max, never a regression) under the state lock -- the same read-modify-write shape
-    as state.py's own mutating subcommands. No-op without a sid or a known cache_rev."""
-    if not sid or cache_rev is None:
+def _record_seen_vocab_revs(sid, server_key, revs):
+    """Best-effort: stamp sessions.<sid>.lastSeenVocabRev[server_key] with `revs`
+    (`{kb_key: vocab_rev}`) under the state lock -- the same read-modify-write shape as state.py's
+    own mutating subcommands. No-op without a sid or a known vocab_rev. A higher number in the
+    session gives way too: harvest.py never leaves a session ahead of the cache, so that one was
+    another KB's, from when a server had a single counter."""
+    if not sid or not revs:
         return
     path = state_mod.state_path()
 
@@ -183,11 +189,7 @@ def _record_seen_vocab_rev(sid, server_key, cache_rev, kb_slug=DEFAULT_KB_SLUG):
         state_mod.ensure_session_shape(session)
         last_seen = session.get("lastSeenVocabRev")
         last_seen = last_seen if isinstance(last_seen, dict) else {}
-        bucket = last_seen.get(server_key)
-        bucket = dict(bucket) if isinstance(bucket, dict) else {}
-        current = _as_number(bucket.get(kb_slug))
-        bucket[kb_slug] = cache_rev if current is None else max(cache_rev, current)
-        last_seen[server_key] = bucket
+        last_seen[server_key] = {**_seen_vocab_revs(session, server_key), **revs}
         session["lastSeenVocabRev"] = last_seen
         session["updatedAt"] = state_mod.now_iso()
         state_mod.save(path, state_mod.finalize(state))
@@ -258,6 +260,8 @@ def build(source, sid, pr_url=""):
         source = "startup"
 
     server_key = server_url.server_key()
+    if source == "clear":
+        session_end.take_over(sid)
     state = state_mod.load()
     servers = state.get("servers")
     servers = servers if isinstance(servers, dict) else {}
@@ -272,7 +276,8 @@ def build(source, sid, pr_url=""):
     # Before either write below: every write refreshes the `updatedAt` the staleness line reads.
     text = _resume_text(server, session, server_key) if source == "resume" else None
 
-    _record_seen_vocab_rev(sid, server_key, _as_number(server.get("vocabRev")))
+    up_to_date = {state_mod.default_kb_key(server), *_seen_vocab_revs(session, server_key)}
+    _record_seen_vocab_revs(sid, server_key, _cached_vocab_revs(server, up_to_date))
 
     try:
         ledger_text = _ledger_pass(source, sid, pr_url, session)

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Unit tests for orientation-check.sh, the gitian-kb nudge layer's PreToolUse orientation nudge.
+"""Unit tests for orientation_check.py, the gitian-kb nudge layer's PreToolUse orientation nudge.
 
-Drives it end to end via `sh orientation-check.sh` (matching how hooks.json would invoke it, once
-T12 registers it on matcher "Edit|Write|NotebookEdit"), with GITIAN_KB_STATE_FILE pointed at a
-fresh tempdir per test so runs never touch a real ~/.claude/gitian-kb/state.json and never
-interfere with each other.
+Drives it end to end via `sh orientation-check.sh` (matching how hooks.json invokes it, on matcher
+"Edit|Write|NotebookEdit"), with GITIAN_KB_STATE_FILE pointed at a fresh tempdir per test so runs
+never touch a real ~/.claude/gitian-kb/state.json and never interfere with each other.
 
 Runnable directly: python3 plugins/gitian-kb/hooks/tests/test_orientation.py
 """
@@ -123,8 +122,8 @@ class ZeroReadsFiresOnce(OrientationTestCase):
         self.assertIn("not blocked", reason)
         # Nothing was refused, so there is no re-send to tell the model about.
         self.assertNotIn("re-send", reason.lower())
-        # [[kb-scribe-delegation]]: orientation is a DISPATCH now -- the librarian sweeps and
-        # hands back a digest; the primary doesn't run the three reads itself.
+        # Orientation is a DISPATCH -- the librarian sweeps and hands back a digest; the primary
+        # doesn't run the three reads itself.
         self.assertIn("kb-librarian", reason)
 
         state = self.dump_state()
@@ -183,7 +182,7 @@ class RepoClause(OrientationTestCase):
 
 class EditsLandInTheLedger(OrientationTestCase):
     """Every counted mutation is also an entry in the session's activity ledger, bucketed under the
-    repo its TARGET lives in (`ledger.py edit`, via gks_record_edit), so the checkpoint nudges can
+    repo its TARGET lives in (ledger.count_edit), so the checkpoint nudges can
     name the repos whose edits no KB write covers. The legacy `edits` counter keeps moving with it.
     The session has KB reads recorded, so none of these calls prints any advice."""
 
@@ -437,6 +436,48 @@ class NonZeroReadsAlwaysSilent(OrientationTestCase):
         self.assertNotIn("orientation", session.get("flags", {}))
 
 
+# `python3` that notes the start, then runs the real one: how the tests see what a call costs.
+COUNTING_PYTHON = """#!/bin/sh
+echo start >> "$GKS_STARTS"
+exec "$GKS_REAL_PYTHON" "$@"
+"""
+
+
+class OneProcessPerEdit(OrientationTestCase):
+    """Claude Code waits for this hook before EVERY edit, and starting Python is most of what it
+    costs, so a call starts it once whatever it has to do."""
+
+    def test_every_kind_of_call_starts_python_once(self):
+        bin_dir = os.path.join(self.tmpdir, "bin")
+        os.makedirs(bin_dir)
+        stand_in = os.path.join(bin_dir, "python3")
+        with open(stand_in, "w", encoding="utf-8") as fh:
+            fh.write(COUNTING_PYTHON)
+        os.chmod(stand_in, 0o755)
+        starts = os.path.join(self.tmpdir, "starts")
+        self.env.update(
+            {
+                "GKS_STARTS": starts,
+                "GKS_REAL_PYTHON": sys.executable,
+                "PATH": bin_dir + os.pathsep + os.environ.get("PATH", ""),
+            }
+        )
+        delegated = dict(envelope(session_id="delegated"), agent_id="agent-123")
+        calls = {
+            "the one that advises": envelope(),
+            "a later one": envelope(),
+            "a subagent's": delegated,
+            "a scratch file": envelope(tool_input={"file_path": "/tmp/draft.md"}),
+            "nothing to read": "",
+        }
+        for label, payload in calls.items():
+            with self.subTest(call=label):
+                open(starts, "w", encoding="utf-8").close()
+                self.assertEqual(self.run_hook(payload).returncode, 0)
+                with open(starts, "r", encoding="utf-8") as fh:
+                    self.assertEqual(len(fh.readlines()), 1)
+
+
 class MissingSessionRecord(OrientationTestCase):
     def test_absent_session_behaves_as_zero_reads_and_fires(self):
         # A totally fresh sid, never touched in state before -- must be treated identically to
@@ -496,9 +537,9 @@ class GuardClause(OrientationTestCase):
 class CorruptStateFailOpen(OrientationTestCase):
     def test_unwritable_state_directory_is_silent(self):
         # A regular file occupies the path component the state dir would need to become --
-        # os.makedirs() inside state.py can't create it, so every gks_* call fails silently
-        # (state.py's own fail-open contract) and the hook must stay silent end to end, never
-        # emitting a partial/stray denial.
+        # os.makedirs() inside state.py can't create it, so the locked write fails and the hook
+        # must stay silent end to end: advice whose flag was never saved would come back on
+        # every edit.
         blocker = os.path.join(self.tmpdir, "blocker")
         with open(blocker, "w", encoding="utf-8") as fh:
             fh.write("not a directory")

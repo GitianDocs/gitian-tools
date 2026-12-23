@@ -279,10 +279,16 @@ class Status(StateTestCase):
             {
                 "servers": {
                     "https://gitian.dev/api/mcp": {
-                        "vocabRev": 3,
-                        "vocabFetchedAt": fetched_at,
-                        "topics": [{"slug": "a", "description": "d", "degree": 1}],
-                        "undescribedTopics": ["a"],
+                        "defaultKb": {"kb": "home", "source": "home"},
+                        "kbs": {
+                            "acme/team": {"vocabRev": 300},
+                            "home": {
+                                "vocabRev": 3,
+                                "vocabFetchedAt": fetched_at,
+                                "topics": [{"slug": "a", "description": "d", "degree": 1}],
+                                "undescribedTopics": ["a"],
+                            },
+                        },
                         "lastPublishAt": None,
                         "lastAppendAt": None,
                         "lastPublishSlug": None,
@@ -294,8 +300,13 @@ class Status(StateTestCase):
 
         proc = self.run_state("status")
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("gitian.dev", proc.stdout)
-        self.assertIn("vocabRev=3", proc.stdout)
+        # One line for the server, then one for each of its KBs, the default first.
+        self.assertIn(
+            "  - https://gitian.dev/api/mcp: last publish=never, last append=never\n"
+            "      home (default): vocabRev=3, fetched 2h ago, topics=1, undescribed=[a]\n"
+            "      acme/team: vocabRev=300, fetched never, topics=0, undescribed=[none]\n",
+            proc.stdout,
+        )
         self.assertIn("sidZ", proc.stdout)
         self.assertIn("orientation", proc.stdout)
 

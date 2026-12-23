@@ -47,7 +47,7 @@ rules the schema can't express:
 
 - `project` derives from the working directory — never from the doc title or a pre-existing value.
   Sibling worktrees (`repo-feature`) share the parent repo's project. Closely named repos
-  (`minga` vs `minga-platform`) are distinct projects: exact basename, never a prefix match.
+  (`acme` vs `acme-platform`) are distinct projects: exact basename, never a prefix match.
 - `repo` from `git remote get-url origin`, normalized to `owner/name`; explicit `null` if none.
 - `status` is the DOCUMENT's lifecycle; `impl_status` is the CODE's. They legitimately diverge — a
   spec can be `landed` while `impl_status` is still `in-progress`.

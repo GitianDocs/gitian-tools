@@ -35,7 +35,7 @@ DENY (the one and only condition, all four parts required):
   3. the connection has no default KB a human chose (see below), and
   4. the payload's cwd is inside a git repo whose `origin` remote reduces to a clean GitHub-style
      `owner/name` pair -- one `git remote get-url origin` call, the same normalization
-     session-context.sh and orientation-check.sh use, so the `repo` this reason suggests is
+     session-context.sh and orientation_check.py use, so the `repo` this reason suggests is
      byte-identical to the one those surfaces already told the model to use.
 Anything else is allowed, silently.
 
@@ -158,7 +158,7 @@ def _unrouted_operations(operations):
 def normalize_remote(remote_url):
     """A git remote -> "owner/name", or "" when it doesn't reduce cleanly.
 
-    Mirrors the sed chain in session-context.sh / orientation-check.sh: rewrite the scp-style
+    Mirrors the sed chain in session-context.sh: rewrite the scp-style
     `user@host:` prefix to a URL, drop scheme+host, drop trailing slashes and a trailing `.git`,
     then insist on exactly one slash with both halves non-empty. Anything else (a GitLab subgroup
     path, a malformed URL, a bare host) is not safe to hand back as `repo`, so it reduces to "".

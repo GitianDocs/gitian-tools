@@ -9,7 +9,7 @@ the command merely MENTIONS (`echo "git commit"`, a `--body` that says "run git 
 documenting a workflow). Pure parsing: no subprocess, no filesystem, no state. `parse` never
 raises; a command it cannot read yields [].
 
-`parse(command, cwd)` returns the actions in command order, each a dict with a "kind":
+`parse(command, cwd, after=False)` returns the actions in command order, each a dict with a "kind":
 
   commit     {dir}
   pr_create  {dir, repo, title, head}           gh pr create (--repo/-R, --title/-t, --head/-H)
@@ -22,7 +22,8 @@ raises; a command it cannot read yields [].
 substitution ends) and, for one git segment, by `git -C`. A value the text cannot settle (a `$VAR`,
 a `$(...)`, `~user`) leaves the directory where it was and drops a write path rather than guess
 one -- except the operand of `sed -i` / `perl -i`, which edits something that exists in the tree it
-runs in and so counts as the directory itself.
+runs in and so counts as the directory itself. With `after`, `cwd` is where the command LEFT the
+shell and not where it found it: see `parse`.
 
 Why a lexer and not a regex split followed by `shlex.split` per segment, which is what
 commit_nudge.py did: splitting on `&&`, `;` and newlines BEFORE reading the quotes cuts a quoted
@@ -73,11 +74,18 @@ RELEASE_FAILURE_MARKERS = (
     "not found",
 )
 
+# The person's setting that has Claude Code put the session back in its folder after every command,
+# and what Claude Code takes for on, in any case.
+KEEPS_CWD = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"
+_ON = ("1", "true", "yes", "on")
+
 # Leading `VAR=value` words before the real command word, e.g. `FOO=bar git commit`.
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Shell words that only introduce a command (`then git commit`, `! git diff --quiet`): looked
 # through, so a commit inside an if/for/while still counts.
 _LEADING_WORDS = frozenset(("{", "!", "if", "then", "elif", "else", "do", "while", "until", "time"))
+# The commands that move the shell itself, unless a subshell or a substitution holds them.
+_MOVES = frozenset(("cd", "pushd", "popd"))
 # Commands whose `>` is a comparison, not a redirection.
 _TEST_COMMANDS = frozenset(("[[", "[", "test"))
 
@@ -811,7 +819,7 @@ def _segment(words, redirs, cur, pushed, actions):
     if head is not None:
         name = words[head].rsplit("/", 1)[-1]
         args = words[head + 1 :]
-        if name in ("cd", "pushd", "popd"):
+        if name in _MOVES:
             return _change_dir(name, args, cur, pushed)
         if name in _TEST_COMMANDS:
             return cur
@@ -837,14 +845,44 @@ def _segment(words, redirs, cur, pushed, actions):
     return cur
 
 
-def _parse(command, cwd):
+def _last_move(items):
+    """(index of the last command that moved the shell itself, the way it had then gone, relative to
+    where it started). The index is None when nothing moved it, or when that command names an
+    absolute directory and so says by itself where it led."""
+    last = None
+    way = "."
+    pushed = []
+    depth = 0
+    for index, item in enumerate(items):
+        if item is _OPEN:
+            depth += 1
+        elif item is _CLOSE:
+            depth -= 1
+        elif depth == 0:
+            words = item[1]
+            head, _ = _head(words)
+            name = words[head].rsplit("/", 1)[-1] if head is not None else None
+            if name in _MOVES:
+                args = words[head + 1 :]
+                way = _change_dir(name, args, way, pushed)
+                last = None if _change_dir(name, args, "?", []).startswith("/") else index
+    return last, way
+
+
+def _parse(command, cwd, after):
     if not isinstance(command, str) or not command.strip() or len(command) > MAX_COMMAND_CHARS:
         return []
-    cur = cwd if isinstance(cwd, str) and cwd else "."
+    items = _Lexer(command).lex()
+    cur = end = cwd if isinstance(cwd, str) and cwd else "."
+    arrival = None
+    if after:
+        arrival, way = _last_move(items)
+        if end.endswith("/" + way):  # the way only led down: the start is what is left of `end`
+            cur = posixpath.normpath(end[: -len(way)])
     pushed = []  # the pushd stack
     scopes = []  # (directory, pushd stack) saved when a subshell or substitution opens
     actions = []
-    for item in _Lexer(command).lex():
+    for index, item in enumerate(items):
         if item is _OPEN:
             scopes.append((cur, list(pushed)))
         elif item is _CLOSE:
@@ -852,18 +890,32 @@ def _parse(command, cwd):
                 cur, pushed = scopes.pop()
         else:
             cur = _segment(item[1], item[2], cur, pushed, actions)
+            if index == arrival:
+                cur = end
     return actions
 
 
-def parse(command, cwd=None):
+def parse(command, cwd=None, after=False):
     """The actions `command` performs, in command order (see the module docstring for the dict
     shapes). `cwd` is where the session was when it ran; None or "" means ".". Never raises: a
     command that cannot be read (not a string, absurdly long or deeply nested) yields [], and
-    one with an unterminated quote yields what ran before the quote."""
+    one with an unterminated quote yields what ran before the quote.
+
+    With `after`, `cwd` is where the command LEFT the shell, so its `cd`s must not be followed from
+    there a second time. Whatever follows the last of them ran in `cwd` itself, even one the text
+    cannot settle (`cd "$REPO"`), unless that one names an absolute directory. What came before it
+    starts from the directory `cwd` leads back to when the way only went down, and else from `cwd`:
+    a `cd ..` loses the name it left."""
     try:
-        return _parse(command, cwd)
+        return _parse(command, cwd, after)
     except Exception:
         return []
+
+
+def keeps_cwd():
+    """True while the person has every `cd` undone (KEEPS_CWD). A payload does not say so: its `cwd`
+    is then the folder the command started in, and its output is what the command printed."""
+    return os.environ.get(KEEPS_CWD, "").strip().lower() in _ON
 
 
 def response_text(tool_response):

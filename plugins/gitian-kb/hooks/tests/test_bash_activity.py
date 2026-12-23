@@ -47,6 +47,8 @@ REPO = "acme/widgets"
 REMOTE = "git@github.com:acme/widgets.git"
 TRANSCRIPT = "/tmp/transcript.jsonl"
 SCRATCH_ROOTS = ("/tmp", "/var/tmp", "/dev", "/proc")
+# A person's own setting: Claude Code puts the session back in its folder after every command.
+KEEPS_CWD = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"
 
 # `gh` is a test double that records the call and fails: nothing here may ever reach GitHub.
 FAKE_GH = r"""#!/bin/sh
@@ -144,7 +146,7 @@ class BashActivityTestCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home, True)
 
         self.env = dict(os.environ)
-        for name in ("GITIAN_KB_URL", "CLAUDE_CONFIG_DIR", "GH_REPO"):
+        for name in ("GITIAN_KB_URL", "CLAUDE_CONFIG_DIR", "GH_REPO", KEEPS_CWD):
             self.env.pop(name, None)
         self.env.update(
             {
@@ -461,6 +463,110 @@ class Commits(BashActivityTestCase):
                 elif os.path.exists(self.state_file):
                     self.assertEqual(self.events(label), [])
 
+    def test_a_commit_that_only_started_is_not_recorded(self):
+        # A call that runs in the background answers as it starts: until git has said that it
+        # committed, HEAD is still the commit before.
+        repo = self.make_repo()
+        self.commit_in(repo, "The one before")
+        for stdout in ("", "%s The one before\n" % self.head(repo)):
+            with self.subTest(stdout=stdout):
+                started = {"stdout": stdout, "stderr": "", "backgroundTaskId": "b1"}
+                command = "git log --oneline -1; git commit -m x"
+                payload = envelope(command, cwd=repo, tool_response=started)
+                self.assert_silent(self.run_hook(payload))
+        self.assert_no_state()
+
+    def test_a_commit_made_before_its_command_went_to_the_background_is_recorded(self):
+        repo = self.make_repo()
+        moved = {"stdout": self.commit_in(repo), "stderr": "", "backgroundTaskId": "b1"}
+        payload = envelope("git commit -m x && make test", cwd=repo, tool_response=moved)
+        self.assert_silent(self.run_hook(payload))
+        self.assertEqual([event["ref"] for event in self.events()], [self.head(repo)])
+
+
+class WhereItRan(BashActivityTestCase):
+    """The hook runs AFTER the command, so in the main session the payload's `cwd` is the folder the
+    command's own `cd`s led to. A subagent's call, one whose `cd` Claude Code undid, one that runs
+    in the background, and any at all while KEEPS_CWD is on still carry the folder it started in."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.make_repo(branch="feature/loader")
+        self.package = os.path.join(self.repo, "packages", "api")
+        os.makedirs(self.package)
+        self.out = self.commit_in(self.repo, "Settle the retry policy")
+        self.expected = {
+            "kind": "commit",
+            "repo": REPO,
+            "ref": self.head(self.repo),
+            "text": "Settle the retry policy",
+        }
+
+    def test_a_commit_after_a_relative_cd_is_found_where_the_session_now_stands(self):
+        beside = os.path.join(self.repo, "packages", "web")
+        os.makedirs(beside)
+        cases = {
+            "down": ("cd packages/api && git commit -m x", self.package),
+            "up": ("cd ../.. && git add -A && git commit -m x", self.repo),
+            "sideways": ("cd ../web; git commit -m x", beside),
+            "one per package": (
+                "cd packages/api && git commit -m x && cd ../web && git commit -m y",
+                beside,
+            ),
+            "computed": ('cd "$PACKAGE" && git commit -m x', self.package),
+            "and back": ("cd packages/api && git commit -m x && cd -", self.repo),
+        }
+        for label, (command, cwd) in cases.items():
+            with self.subTest(label=label):
+                payload = envelope(command, stdout=self.out, cwd=cwd, session_id=label)
+                self.assert_silent(self.run_hook(payload))
+                self.assertEqual(self.events(label), [self.expected])
+
+    def test_a_bare_merge_after_a_relative_cd_watches_the_current_branch(self):
+        self.assert_silent(
+            self.run_hook(envelope("cd packages/api && gh pr merge --auto", cwd=self.package))
+        )
+        self.assertEqual(
+            self.watch(), [{"repo": REPO, "branch": "feature/loader", "why": "armed"}]
+        )
+
+    def test_a_cd_that_did_not_move_the_session_is_followed_from_where_the_session_is(self):
+        gadgets = self.make_repo("gadgets", remote="git@github.com:acme/gadgets.git")
+        out = self.commit_in(gadgets, "Add the gadget")
+        command = "cd ../gadgets && git commit -m x"
+        reset = "Shell cwd was reset to %s" % self.repo
+        cases = {
+            "undone": {"stderr": reset},
+            "undone, after a warning": {"stderr": "warning: LF will be replaced\n%s\n" % reset},
+            "subagent": {"agent_id": "agent-1", "agent_type": "general-purpose"},
+            # Moved to the background when it took too long, its commit already made.
+            "background": {"tool_response": {"stdout": out, "backgroundTaskId": "b1"}},
+            # Every `cd` is undone then, and nothing says so.
+            "kept in its folder": {"setting": "1"},
+        }
+        for label, extra in cases.items():
+            with self.subTest(label=label):
+                self.env[KEEPS_CWD] = extra.pop("setting", "")
+                payload = envelope(command, stdout=out, cwd=self.repo, session_id=label, **extra)
+                self.assert_silent(self.run_hook(payload))
+                self.assertEqual(
+                    self.events(label),
+                    [
+                        {
+                            "kind": "commit",
+                            "repo": "acme/gadgets",
+                            "ref": self.head(gadgets),
+                            "text": "Add the gadget",
+                        }
+                    ],
+                )
+
+    def test_the_setting_turned_off_changes_nothing(self):
+        self.env[KEEPS_CWD] = "0"
+        command = "cd packages/api && git commit -m x"
+        self.assert_silent(self.run_hook(envelope(command, stdout=self.out, cwd=self.package)))
+        self.assertEqual(self.events(), [self.expected])
+
 
 class PullRequests(BashActivityTestCase):
     def test_a_create_whose_output_names_the_pull_request_watches_it_and_records_it(self):
@@ -730,6 +836,17 @@ class Releases(BashActivityTestCase):
         plain = self.make_repo(name="plain", remote=None)
         self.assert_silent(self.run_hook(envelope("gh release create v1", cwd=plain)))
         self.assertEqual(self.events(), [{"kind": "release", "where": "~/plain", "ref": "v1"}])
+
+    def test_a_release_that_only_started_is_not_recorded(self):
+        repo = self.make_repo()
+        command = "gh release create v1.2.0 --notes x"
+        started = {"stdout": "", "stderr": "", "backgroundTaskId": "b1"}
+        self.assert_silent(self.run_hook(envelope(command, cwd=repo, tool_response=started)))
+        self.assert_no_state()
+
+        done = dict(started, stdout=release_url("v1.2.0"))
+        self.assert_silent(self.run_hook(envelope(command, cwd=repo, tool_response=done)))
+        self.assertEqual(self.events(), [{"kind": "release", "repo": REPO, "ref": "v1.2.0"}])
 
     def test_a_failed_release_records_nothing(self):
         repo = self.make_repo()

@@ -31,6 +31,9 @@ OUTPUT only where the output decides:
              (`sed -i`, `perl -i`, `tee`, `>`/`>>`, `patch`, `git apply`). Scratch locations and
              Claude Code's own projects/ and plans/ never get here: bash_actions drops them.
 
+A call that went to the background is answered while its command runs, so its commit or release
+counts only when the output so far shows it: git's `[main 1a2b3c4] Subject`, the release's URL.
+
 The repo of a record is the one the command NAMES (`--repo`, `GH_REPO`), else the one its output
 names (a pull request or release URL, which is the right answer for a fork), else the `origin` of
 the directory the command ran in (ledger.locate).
@@ -63,6 +66,9 @@ import sys
 # harvest.py documents). `ledger` is imported later, in main(): see there.
 import bash_actions
 
+# What Claude Code adds to a command's stderr when it puts the session back where it was.
+CWD_RESET = "Shell cwd was reset to"
+
 
 def _parse_stdin():
     """Read the whole hook-input envelope. Unparsable/non-object stdin -> {}."""
@@ -76,6 +82,23 @@ def _parse_stdin():
     return payload
 
 
+def _in_background(payload):
+    """True when the call was answered while its command was still running."""
+    response = payload.get("tool_response")
+    return isinstance(response, dict) and bool(response.get("backgroundTaskId"))
+
+
+def _shows_its_cd(payload):
+    """True when the payload's `cwd` is where the command LEFT the session. That is what the main
+    session sends: this hook runs after the command. Four calls still carry the folder it started
+    in: a subagent's, one whose `cd` led out of the project, which Claude Code undoes, one that runs
+    in the background, whose `cd` never reaches the session, and any at all while the person's
+    setting undoes every `cd` (bash_actions.keeps_cwd)."""
+    if bash_actions.keeps_cwd() or payload.get("agent_id") or _in_background(payload):
+        return False
+    return CWD_RESET not in bash_actions.response_text(payload.get("tool_response"))
+
+
 def _title(raw):
     """A `--title` worth showing. bash_actions hands back what the command computed unexpanded
     (`$TITLE`, `$(...)`), and quoting that in a nudge helps nobody."""
@@ -85,11 +108,13 @@ def _title(raw):
 class _Resolver(object):
     """Turns each action into a RECORD: a function (session, now) that writes it into the ledger.
     Every git question is answered here, while no lock is held, and memoized for the run (a command
-    that commits twice in one directory asks once). `text` is the command's flattened output."""
+    that commits twice in one directory asks once). `text` is the command's flattened output, all of
+    it unless the command is still `running`."""
 
-    def __init__(self, ledger, text):
+    def __init__(self, ledger, text, running):
         self.ledger = ledger
         self.text = text
+        self.running = running
         self._heads = {}
         self._branches = {}
         self._handlers = {
@@ -137,6 +162,8 @@ class _Resolver(object):
         directory = action["dir"]
         repo, where = self.ledger.locate(directory)
         sha, subject = self.head(directory)
+        if self.running and not (sha and sha + "] " in self.text):
+            return None  # not committed yet: HEAD is still the commit before
         return lambda session, now: self.ledger.record_event(
             session, now, "commit", repo=repo, where=where, ref=sha, text=subject
         )
@@ -177,6 +204,8 @@ class _Resolver(object):
         if bash_actions.release_failed(self.text):
             return None
         found = bash_actions.find_release_url(self.text)  # (repo, tag) the release printed, or None
+        if self.running and not found:
+            return None
         tag = action.get("tag") or (found[1] if found else None)
         repo, where = self.repo(action, found[0] if found else None)
         draft = bool(action.get("draft"))
@@ -200,7 +229,7 @@ def main():
         return
     tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    actions = bash_actions.parse(command, payload.get("cwd"))
+    actions = bash_actions.parse(command, payload.get("cwd"), after=_shows_its_cd(payload))
     if not actions:
         return  # nearly every command: no ledger import, no state read, no subprocess
     sid = payload.get("session_id")
@@ -212,7 +241,8 @@ def main():
     # on a 20 ms process).
     import ledger as ledger_mod
 
-    resolver = _Resolver(ledger_mod, bash_actions.response_text(payload.get("tool_response")))
+    text = bash_actions.response_text(payload.get("tool_response"))
+    resolver = _Resolver(ledger_mod, text, _in_background(payload))
     records = [r for r in (resolver.resolve(action) for action in actions) if r is not None]
     if not records:
         return  # a failed commit or release, a merge with nothing to watch: nothing happened

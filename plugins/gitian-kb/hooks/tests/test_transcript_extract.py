@@ -647,10 +647,6 @@ class FailOpen(ExtractTestCase):
         self.assertEqual(self.blocks_of(out), [("user", "still here")])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SweepMarker(ExtractTestCase):
     """--since-last-sweep / --commit-sweep: the category sweep's per-transcript marker
     (scribe-playbook.md, "Category sweep")."""
@@ -740,3 +736,77 @@ class SweepMarker(ExtractTestCase):
         path = self.transcript()
         self.assertEqual(self.run_extract(path, "--commit-sweep", "not-a-time"), "")
         self.assertIn("first ask", self.run_extract(path, "--since-last-sweep"))
+
+    def sweep_all(self, path, *args, limit=50):
+        """Sweep the way kb-scribe does, over as many dispatches as it takes -- read, commit the
+        instant printed, read again -- until nothing is left. Bounded, so a sweep that never moves
+        on is a failure and not a hang."""
+        outputs = []
+        for _ in range(limit):
+            out = self.run_extract(path, "--since-last-sweep", *args)
+            if not out:
+                return outputs
+            outputs.append(out)
+            self.run_extract(path, "--commit-sweep", self.through(out))
+        self.fail("still sweeping after %d rounds" % limit)
+
+    def test_a_stretch_over_the_budget_is_swept_from_its_oldest_message_until_all_of_it_was_read(self):
+        # Keeping the newest instead marked the whole stretch as done, and what had been cut away
+        # was never shown to anybody.
+        said = ["%02d-%s" % (i, "x" * 200) for i in range(10)]
+        path = self.write_transcript([user_line(text) for text in said])
+        outputs = self.sweep_all(path, "--max-chars", "700")
+        self.assertGreater(len(outputs), 1)
+        read = [body for out in outputs for _, body in self.blocks_of(out.split("## sweep-through")[0])]
+        self.assertEqual(read, said)
+
+        first = outputs[0]
+        omitted = 10 - len(self.blocks_of(first))
+        self.assertEqual(first.split("\n")[0], "[truncated: %d later messages omitted]" % omitted)
+        self.assertLessEqual(len(first.split("## sweep-through")[0]), 700)
+        self.assertNotIn("[truncated:", outputs[-1])
+        self.assertTrue(first.splitlines()[-1].startswith("## sweep-through "))  # still the last line
+
+    def test_the_default_budget_leaves_nothing_unread_either(self):
+        said = ["%03d-%s" % (i, "y" * 900) for i in range(300)]
+        path = self.write_transcript([user_line(text) for text in said])
+        outputs = self.sweep_all(path)
+        read = [body for out in outputs for _, body in self.blocks_of(out.split("## sweep-through")[0])]
+        self.assertEqual(len(read), 300)
+        self.assertEqual(read, said)
+
+    def test_a_sweep_never_stops_between_two_messages_of_one_instant(self):
+        # The marker is an instant and the next sweep starts strictly after it, so the second of
+        # the two would never be read. A message with no time of its own stays with the one before
+        # it for the same reason.
+        same = "2026-10-16T10:00:05.000Z"
+        path = self.write_transcript(
+            [
+                user_line("first-" + "x" * 300, timestamp="2026-10-16T10:00:00.000Z"),
+                assistant_line([text_block("second-" + "x" * 300)], timestamp=same),
+                user_line("third-" + "x" * 300, timestamp=same),
+                {
+                    "type": "user",
+                    "isSidechain": False,
+                    "message": {"role": "user", "content": "untimed-" + "x" * 300},
+                },
+                user_line("last", timestamp="2026-10-16T10:01:00.000Z"),
+            ]
+        )
+        outputs = self.sweep_all(path, "--max-chars", "750")
+        heads = [
+            [body.split("-")[0] for _, body in self.blocks_of(out.split("## sweep-through")[0])]
+            for out in outputs
+        ]
+        self.assertEqual(heads, [["first"], ["second", "third", "untimed"], ["last"]])
+
+    def test_a_message_larger_than_the_budget_is_swept_whole_and_the_sweep_moves_on(self):
+        path = self.write_transcript([user_line("z" * 5000), user_line("after")])
+        outputs = self.sweep_all(path, "--max-chars", "100")
+        self.assertEqual(len(outputs), 2)
+        self.assertIn("z" * 5000, outputs[0])
+        self.assertIn("after", outputs[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -72,10 +72,10 @@ on every write.
 **Read `landed_in` on every successful write**; report it per write, with `defaulted_to` when
 present, and `default_kb_unavailable` verbatim. When `landed_in` is not the brief's `kb`, or a
 response carries `org_kb_available`, `slug_exists_in_other_kb` or `repo_missing_cannot_route`,
-report and stop (sign-off case 5). Never republish to fix a landing: `append_entry` into the right
-`kb` moves an entry, and never re-publish a whole entry body to move it. A large body moves in
-several calls (`append_entry` per section, `patch_doc` `body_append`/`body_edits` per chunk), never
-one giant call.
+report and stop (sign-off case 5). Never republish to fix a landing: that leaves two live copies.
+`move_item` moves a doc or entry, when the brief asks; never re-publish a whole entry body to move
+it. A large body is written in several calls (`append_entry` per section, `patch_doc`
+`body_append`/`body_edits` per chunk), never one giant call.
 
 ## Hard rules
 
@@ -86,7 +86,8 @@ one giant call.
    asserts a create. `append_entry` takes none.
 3. **On `rev_conflict`: re-read the item once**, re-apply your change on the new head (never the
    same payload with a new number), retry at the `head_rev` named. Twice: report it verbatim and
-   hand it back.
+   hand it back. **After a lost answer**, resend the same call only with the `idempotency_key` it
+   carried (a fresh `uuidgen` per item write; an append names its `date` too); else `get` first.
 4. **GET before you replace a list:** `related`, `commits`, `topics`, `next_steps` replace
    wholesale.
 5. **Mid-body changes are `body_edits`** (`old_string`/`new_string`, 1-50, atomic; a miss rejects
@@ -145,7 +146,7 @@ flips and the journal, Routing edge cases, Reports and follow-ups, Category swee
 - **Retraction:** `redirect_to: "<survivor slug>"` when the brief names a replacement, else report
   the `referrers`. Never invent a `redirect_to` the brief did not name.
 - **Dedupe run:** `patch_doc` the survivor with `body_append` = `## Merged from <slug>` + the body
-  byte for byte and the unioned lists; then
+  byte for byte and the merged manifest; then
   `retract_item { slug: <duplicate>, redirect_to: <survivor>, base_rev }`; quote `redirected_to`.
 - **`batch_write`** is not atomic: read every result. Never resend the whole batch. Retractions and
   topic writes are `unsupported_tool`.

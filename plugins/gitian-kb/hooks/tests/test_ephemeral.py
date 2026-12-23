@@ -2,7 +2,7 @@
 """Unit tests for ephemeral.py, the one list of places where a write is not the user's work.
 
 ephemeral is pure (it reads HOME, CLAUDE_CONFIG_DIR and TMPDIR and nothing else), so these call it
-directly with all three pinned, and drive the CLI the way lib-state.sh's gks_is_ephemeral does.
+directly with all three pinned.
 
 The macOS cases are the reason the module exists: there `/tmp` and `/var` are links into
 `/private`, every tool is handed the resolved spelling, and a session's scratchpad writes were
@@ -12,7 +12,6 @@ Runnable directly: python3 plugins/gitian-kb/hooks/tests/test_ephemeral.py
 """
 
 import os
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -125,35 +124,6 @@ class ClaudeCodeState(EphemeralTestCase):
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/opt/cfg/"}):
             self.assert_ephemeral("/opt/cfg/projects/p/memory/x.md", "/opt/cfg/plans/x.md")
             self.assert_work(HOME + "/.claude/plans/x.md", "/opt/cfg/skills/s/SKILL.md")
-
-
-class CommandLine(EphemeralTestCase):
-    def run_cli(self, *args, env=None):
-        merged = dict(os.environ)
-        merged.update(env or {})
-        return subprocess.run(
-            [sys.executable, str(HOOKS_DIR / "ephemeral.py"), *args],
-            capture_output=True,
-            text=True,
-            env=merged,
-            timeout=10,
-        )
-
-    def test_it_says_yes_for_an_ephemeral_path_and_nothing_otherwise(self):
-        for args, expected in (
-            (("/private/tmp/claude-501/x/scratchpad/a.md",), "yes\n"),
-            ((HOME + "/.claude/plans/x.md",), "yes\n"),
-            ((HOME + "/projects/repo/a.ts",), ""),
-            (("relative.txt",), ""),
-            ((), ""),
-        ):
-            with self.subTest(args=args):
-                proc = self.run_cli(*args)
-                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, expected, ""))
-
-    def test_it_reads_tmpdir_from_its_environment(self):
-        proc = self.run_cli("/run/user/1000/t/x", env={"TMPDIR": "/run/user/1000/t"})
-        self.assertEqual((proc.returncode, proc.stdout), (0, "yes\n"))
 
 
 if __name__ == "__main__":

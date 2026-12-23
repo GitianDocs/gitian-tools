@@ -1,6 +1,6 @@
 {
   "gitian-kb": {
     "type": "http",
-    "url": "${GITIAN_KB_URL:-https://gitian.dev}/api/mcp/kb"
+    "url": "${GITIAN_KB_URL:-${user_config.server}}/api/mcp/kb"
   }
 }
