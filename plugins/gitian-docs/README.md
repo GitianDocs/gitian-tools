@@ -71,9 +71,10 @@ to load the skill and the command.
 `GITIAN_CODE_URL=<address>` to use another address than `https://gitian.dev`). It is read-only and
 carries no static `Authorization` header on purpose: the first tool call gets a `401`, your client
 opens a browser to approve "read your repositories" (scope `repo:read`), and it stores the OAuth
-token itself — a configured header would suppress that flow. The grant is listed under Settings →
-Connected agents as **Repositories** and is revocable on its own; it is separate from the
-knowledge-base connection (`gitian-kb`), and a credential for one is refused by the other.
+token itself — a configured header would suppress that flow. The grant is listed as
+**Repositories** under Settings → API tokens → Connected agents and can be disconnected on its own;
+it is separate from the knowledge-base connection (`gitian-kb`), and a credential for one is refused
+by the other.
 
 Its tools, also listed at `https://gitian.dev/docs/reference`: `code_repos` (which repos you can
 open), `code_overview` (orient in one), `code_search` (find a file, doc or `@gitian` annotation —
@@ -115,8 +116,8 @@ python3 plugins/gitian-docs/hooks/tests/test_preload.py
 ## Disable it
 
 - **Whole plugin:** `claude plugin uninstall gitian-docs` (or disable it from the plugin menu).
-- **Just the code server:** disconnect it from `/mcp`, or revoke the **Repositories** grant under
-  Settings → Connected agents.
+- **Just the code server:** disconnect it from `/mcp`, or disconnect the **Repositories** entry
+  under Settings → API tokens → Connected agents.
 - **Just the hooks, keep the skill:** remove or empty `hooks/hooks.json` in a local checkout, or
   disable the plugin's hooks from Claude Code's `/hooks` view — the skill still triggers on its
   own description whenever you're editing an instrumented repo.
