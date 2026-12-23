@@ -283,8 +283,8 @@ not read leaves them out, and says so in `omitted_reason`.
   - `no_project` — `project` is null; derive it from context or confirm this isn't project-bound
   - `no_repo` — `repo` is null on a doc or entry; derive it from `git remote get-url origin` (the
     session context already surfaces this) or confirm the work isn't repo-bound. Never on a
-    memory (memories never route), and never in a KB whose admin has switched **Repository-bound**
-    off on its settings page — a support KB or notebook that is not about any one repo, where a
+    memory (memories never route), and never in a KB whose admin has switched **Warn when no
+    repository is named** off on its settings page — a support KB or notebook that is not about any one repo, where a
     null `repo` is the truth rather than an omission
   - `landed_without_commits` — `status: landed` but `commits` is empty; add the landing commit(s)/PR
   - `impl_done_status_open` — `impl_status: done` but `status` is still draft/designing/in-progress/blocked; reconcile before closing out
@@ -292,7 +292,7 @@ not read leaves them out, and says so in `omitted_reason`.
   - `plan_without_files` — an active plan with a `repo` but empty `files`; declare the paths the plan will touch (trailing `/` = subtree) so parallel agents can detect contention
   - `organic_topics_minted` — a `topics`/`mentions` slug wasn't a live topic yet; it auto-minted as an undescribed stub and is already live in relatedness — informational, not a problem to fix, but worth a glance: confirm it names a genuine new concept rather than a typo of an existing slug
   - `tombstoned_topics` — a `topics`/`mentions` slug names a topic a human tombstoned (vetoed); the link is stored but excluded from relatedness until it's deliberately re-minted via `publish_topic`
-  - `unminted_mentions` — this KB's admin has switched **Mentions mint topics** off, and a `mentions` slug on this write has no live topic behind it, so it was neither minted nor linked (it stays in the stored frontmatter). Nothing is broken: `publish_topic` the slug if it names a real concept and make the call the note names to link it, put it under `topics` if the item is genuinely about it (`topics` always mint), or leave it. `topics` slugs are never withheld
+  - `unminted_mentions` — this KB's admin has switched **Make topics from mentions** off, and a `mentions` slug on this write has no live topic behind it, so it was neither minted nor linked (it stays in the stored frontmatter). Nothing is broken: `publish_topic` the slug if it names a real concept and make the call the note names to link it, put it under `topics` if the item is genuinely about it (`topics` always mint), or leave it. `topics` slugs are never withheld
   - `unknown_category` — `category` isn't a live category slug; stored but inert until it's minted (`publish_category`, or the `/kb` UI) or fixed
   - `links_update_failed` — the write landed, its topic/item-link index did not (distinct from an unknown slug). Repair it with the call its note names, never by sending the write again: an append would add its section twice
   - `intents_update_failed` — the write landed, the file-intents index did not; repair it the same way

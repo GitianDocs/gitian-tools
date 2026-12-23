@@ -55,8 +55,8 @@ correlation signal besides an explicit `related`/wikilink — so linking is not 
   **tombstoned** one: a user veto is never overruled by frontmatter, so the link is stored but
   excluded from relatedness (advisory `tombstoned_topics` warning) until someone deliberately
   re-mints it via `publish_topic`.
-- **A KB can stop minting from `mentions`.** An admin may switch **Mentions mint topics** off on
-  the KB's settings page (a support KB naming nine integrations per case would otherwise mint nine
+- **A KB can stop minting from `mentions`.** An admin may switch **Make topics from mentions** off
+  on the KB's settings page (a support KB naming nine integrations per case would otherwise mint nine
   stubs per case). Then a `mentions` slug with no live topic behind it is neither minted nor
   linked — it stays in the frontmatter — and the write carries `unminted_mentions` naming it;
   `topics` slugs mint exactly as before, and a mention of an existing live topic still links.
