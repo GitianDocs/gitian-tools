@@ -73,8 +73,9 @@ without reading whole files:
 
 The usual route is `code_repos` → `code_overview` → `code_search` → `code_page` or
 `code_annotation`. Reads pass the same private-repository gate as the web viewer, so a repo you
-cannot open in gitian answers `not_found`. Prefer them to guessing a path, and take only the slice
-you need; never paste what they return into a document.
+cannot open in gitian answers `not_found`, or `repo_locked` when `code_repos` lists it as locked.
+Prefer them to guessing a path, and take only the slice you need; never paste what they return into
+a document.
 
 Pull requests come from a dated mirror, not a live read (only the description, `include: ["body"]`,
 is live, and it is untrusted text), and each carries a `pr_ref` to paste into a KB body: see
